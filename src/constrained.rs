@@ -1,14 +1,11 @@
 use crate::spectral_impulse::{
-    spectral_superposition_par, spectral_superposition_ser, CompressedSpectralImpulseResponse,
+    spectral_superposition_linear, CompressedSpectralImpulseResponse, CompressionIndices,
+    GridObservationNode, ObservationFootprint, SpectralImpulseResponse,
 };
 use crate::unconstrained::{Stencil, StencilParams};
-use crate::utilities::{distance_matrix, irfft3d};
+use crate::utilities::irfft3d;
 
 use ninterp::prelude::*;
-
-use itertools::izip;
-use std::iter::FromIterator;
-use std::mem::drop;
 
 use faer::prelude::*;
 use faer::sparse::linalg::solvers::Lu;
@@ -17,6 +14,7 @@ use faer::sparse::*;
 use numpy::Complex32;
 
 use ndarray::prelude::*;
+use std::iter::FromIterator;
 
 #[derive(Debug)]
 pub struct Constraint {
@@ -26,13 +24,153 @@ pub struct Constraint {
     pub u: f32,
 }
 
+#[derive(Clone, Debug)]
+pub struct WindConstraint {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub coefficients: [f32; 3],
+    pub value: f32,
+}
+
 pub struct ConstrainedStencil {
     pub stencil: Stencil,
-    pub constraints: Vec<Constraint>,
+    pub constraints: Vec<WindConstraint>,
+    observation_footprints: Vec<ObservationFootprint>,
     A_factorized: Lu<usize, f32>,
-    pub impulse_u: CompressedSpectralImpulseResponse,
+    impulses: Vec<CompressedSpectralImpulseResponse>,
     pub sparsity: f64,
     pub spectral_compression: f64,
+}
+
+fn interpolation_weights(
+    axis: &Array1<f32>,
+    coordinate: f32,
+    axis_name: &str,
+) -> Result<Vec<(usize, f32)>, String> {
+    if !coordinate.is_finite() || axis.is_empty() {
+        return Err(format!(
+            "constraint {axis_name} coordinate must be finite and the grid non-empty"
+        ));
+    }
+
+    let min = axis[0];
+    let max = axis[axis.len() - 1];
+    if coordinate < min || coordinate > max {
+        return Err(format!(
+            "constraint {axis_name} coordinate {coordinate} is outside the interpolation domain [{min}, {max}]"
+        ));
+    }
+    if coordinate == max {
+        return Ok(vec![(axis.len() - 1, 1.0)]);
+    }
+
+    let upper = axis
+        .iter()
+        .position(|&grid_coordinate| grid_coordinate >= coordinate)
+        .ok_or_else(|| format!("could not locate constraint {axis_name} coordinate"))?;
+    if axis[upper] == coordinate {
+        return Ok(vec![(upper, 1.0)]);
+    }
+
+    let lower = upper - 1;
+    let fraction = (coordinate - axis[lower]) / (axis[upper] - axis[lower]);
+    Ok(vec![(lower, 1.0 - fraction), (upper, fraction)])
+}
+
+fn observation_footprints(
+    params: &StencilParams,
+    constraints: &[WindConstraint],
+) -> Result<Vec<ObservationFootprint>, String> {
+    let (x_axis, y_axis, z_axis) = params.get_axes();
+    constraints
+        .iter()
+        .enumerate()
+        .map(|(index, constraint)| {
+            if !constraint.value.is_finite()
+                || !constraint
+                    .coefficients
+                    .iter()
+                    .all(|value| value.is_finite())
+                || constraint.coefficients.iter().all(|&value| value == 0.0)
+            {
+                return Err(format!(
+                    "constraint {index} must have finite values and a nonzero coefficient"
+                ));
+            }
+
+            let x_weights = interpolation_weights(&x_axis, constraint.x, "x")
+                .map_err(|error| format!("constraint {index}: {error}"))?;
+            let y_weights = interpolation_weights(&y_axis, constraint.y, "y")
+                .map_err(|error| format!("constraint {index}: {error}"))?;
+            let z_weights = interpolation_weights(&z_axis, constraint.z, "z")
+                .map_err(|error| format!("constraint {index}: {error}"))?;
+
+            let mut footprint = Vec::with_capacity(8);
+            for &(ix, wx) in &x_weights {
+                for &(iy, wy) in &y_weights {
+                    for &(iz, wz) in &z_weights {
+                        let weight = wx * wy * wz;
+                        if weight != 0.0 {
+                            footprint.push(GridObservationNode {
+                                indices: [ix, iy, iz],
+                                position: [x_axis[ix], y_axis[iy], z_axis[iz]],
+                                weight,
+                            });
+                        }
+                    }
+                }
+            }
+            Ok(footprint)
+        })
+        .collect()
+}
+
+fn constraint_correlation_matrix<F>(
+    constraints: &[WindConstraint],
+    footprints: &[ObservationFootprint],
+    corr_thres: f32,
+    mut covariance_grid: F,
+) -> Array2<f32>
+where
+    F: FnMut(usize, usize) -> Array3<f32>,
+{
+    let mut matrix = Array2::<f32>::zeros((constraints.len(), constraints.len()));
+
+    for component_a in 0..3 {
+        for component_b in 0..3 {
+            let correlation = covariance_grid(component_a, component_b);
+            let (grid_nx, grid_ny, grid_nz) = correlation.dim();
+
+            for (i, first) in constraints.iter().enumerate() {
+                for (j, second) in constraints.iter().enumerate() {
+                    let mut covariance = 0.0;
+                    for first_node in &footprints[i] {
+                        for second_node in &footprints[j] {
+                            let lag = [
+                                (first_node.indices[0] as isize - second_node.indices[0] as isize)
+                                    .rem_euclid(grid_nx as isize)
+                                    as usize,
+                                (first_node.indices[1] as isize - second_node.indices[1] as isize)
+                                    .rem_euclid(grid_ny as isize)
+                                    as usize,
+                                (first_node.indices[2] as isize - second_node.indices[2] as isize)
+                                    .rem_euclid(grid_nz as isize)
+                                    as usize,
+                            ];
+                            covariance += first_node.weight * second_node.weight * correlation[lag];
+                        }
+                    }
+                    matrix[[i, j]] += first.coefficients[component_a]
+                        * second.coefficients[component_b]
+                        * covariance;
+                }
+            }
+        }
+    }
+
+    matrix.mapv_inplace(|value| if value.abs() > corr_thres { value } else { 0.0 });
+    matrix
 }
 
 impl ConstrainedStencil {
@@ -42,90 +180,138 @@ impl ConstrainedStencil {
         corr_thres: f32,
         spectral_compression_target: f64,
     ) -> Self {
-        let p: &StencilParams = &stencil.p;
-
-        let (Ruu, _Rvv, _Rww, _Ruw): (Array3<f32>, Array3<f32>, Array3<f32>, Array3<f32>) =
-            stencil.correlation_grids();
-
-        // clip correlation data
-        let Ruu: Array3<f32> = Ruu.slice(s![..p.Nx, ..p.Ny, ..p.Nz]).to_owned();
-
-        // Calculating distance matrices
-        let x_dist = distance_matrix(&Array1::from_iter(constraints.iter().map(|c| c.x)));
-        let y_dist = distance_matrix(&Array1::from_iter(constraints.iter().map(|c| c.y)));
-        let z_dist = distance_matrix(&Array1::from_iter(constraints.iter().map(|c| c.z)));
-
-        // building interpolator
-        let (x, y, z) = p.get_axes();
-        let interp_uu = Interp3DOwned::new(
-            x.clone(),
-            y.clone(),
-            z.clone(),
-            Ruu,
-            strategy::Linear,
-            Extrapolate::Error,
-        )
-        .unwrap();
-
-        //Calculating correlation matrix
-
-        let mut UUcorr: Array2<f32> = Array2::zeros(x_dist.raw_dim());
-        // let mut VVcorr: Array2<f32> = Array2::zeros(x_dist.raw_dim());
-        // let mut WWcorr: Array2<f32> = Array2::zeros(x_dist.raw_dim());
-        // let mut UWcorr: Array2<f32> = Array2::zeros(x_dist.raw_dim());
-        for (_x, _y, _z, u) in izip!(
-            &x_dist,
-            &y_dist,
-            &z_dist,
-            &mut UUcorr,
-            // &mut VVcorr,
-            // &mut WWcorr,
-            // &mut UWcorr
-        ) {
-            *u = interp_uu.interpolate(&[*_x, *_y, *_z]).unwrap();
-            // *v = interp_vv.interpolate(&[*_x, *_y, *_z]).unwrap();
-            // *w = interp_ww.interpolate(&[*_x, *_y, *_z]).unwrap();
-            // *uw = interp_uw.interpolate(&[*_x, *_y, *_z]).unwrap();
-        }
-
-        // Apply hard threshold and converting to sparse matrix.
-        let triplets: Vec<Triplet<usize, usize, f32>> = UUcorr
-            .indexed_iter()
-            // .par_bridge()
-            .filter(|(_, &v)| v > corr_thres)
-            .map(|((i, j), v)| Triplet::new(i, j, *v))
+        let observations = constraints
+            .into_iter()
+            .map(|constraint| WindConstraint {
+                x: constraint.x,
+                y: constraint.y,
+                z: constraint.z,
+                coefficients: [1.0, 0.0, 0.0],
+                value: constraint.u,
+            })
             .collect();
-        drop(UUcorr);
+        Self::new_with_observations(
+            stencil,
+            observations,
+            corr_thres,
+            spectral_compression_target,
+        )
+    }
 
-        let sparsity: f64 = 1.0 - (triplets.len() as f64) / (constraints.len() as f64).powi(2);
+    pub fn new_with_observations(
+        stencil: Stencil,
+        constraints: Vec<WindConstraint>,
+        corr_thres: f32,
+        spectral_compression_target: f64,
+    ) -> Self {
+        Self::try_new_with_observations(
+            stencil,
+            constraints,
+            corr_thres,
+            spectral_compression_target,
+        )
+        .expect("invalid constrained stencil")
+    }
 
-        // create sparse matrix
-        let A = SparseColMat::<usize, f32>::try_new_from_triplets(
+    pub fn try_new_with_observations(
+        stencil: Stencil,
+        constraints: Vec<WindConstraint>,
+        corr_thres: f32,
+        spectral_compression_target: f64,
+    ) -> Result<Self, String> {
+        if constraints.is_empty() {
+            return Err("at least one wind constraint is required".to_string());
+        }
+        let p: &StencilParams = &stencil.p;
+        let observation_footprints = observation_footprints(p, &constraints)?;
+        let mut reference_covariance = stencil
+            .spectral_covariance_grid(0, 0)
+            .mapv(|value| Complex32::new(value, 0.0));
+        let covariance_scale = irfft3d(&mut reference_covariance)[[0, 0, 0]];
+
+        let correlation = constraint_correlation_matrix(
+            &constraints,
+            &observation_footprints,
+            corr_thres,
+            |a, b| {
+                let mut covariance_f = stencil
+                    .spectral_covariance_grid(a, b)
+                    .mapv(|value| Complex32::new(value / covariance_scale, 0.0));
+                irfft3d(&mut covariance_f)
+            },
+        );
+
+        let triplets: Vec<Triplet<usize, usize, f32>> = correlation
+            .indexed_iter()
+            .filter(|(_, &value)| value != 0.0)
+            .map(|((i, j), value)| Triplet::new(i, j, *value))
+            .collect();
+        let sparsity = 1.0 - (triplets.len() as f64) / (constraints.len() as f64).powi(2);
+        let matrix = SparseColMat::<usize, f32>::try_new_from_triplets(
             constraints.len(),
             constraints.len(),
             &triplets,
         )
         .unwrap();
+        let factorized = matrix
+            .sp_lu()
+            .map_err(|_| "constraint covariance matrix is singular".to_string())?;
 
-        // factorize
-        let llt = A.sp_lu().unwrap();
+        let (kx, ky, kz) = p.aperiodic_linear_wave_numbers();
+        let reference_impulse = SpectralImpulseResponse::new(
+            stencil
+                .spectral_covariance_grid(0, 0)
+                .mapv(|value| value / covariance_scale),
+            kx.clone(),
+            ky.clone(),
+            kz.clone(),
+        );
+        let impulse_threshold =
+            reference_impulse.get_thres_from_compression_ratio(spectral_compression_target);
+        let mut compression_indices = reference_impulse.get_compression_indices(impulse_threshold);
+        drop(reference_impulse);
 
-        // Calculate compressed impulse responses
-        let (impulse_u, _impulse_v, _impulse_w, _impulse_uw) = stencil.spectral_impulses();
-        let impulse_thres = impulse_u.get_thres_from_compression_ratio(spectral_compression_target);
-        let compression_indices = impulse_u.get_compression_indices(impulse_thres);
-        // Note: use the CompressionIndices.combine_all method to find the max envelope of multiple compressed impulses when needed.
-        let spectral_compression = compression_indices.total_compression_ratio();
-        let compressed_impulse_u = impulse_u.compress(compression_indices);
-
-        ConstrainedStencil {
-            stencil: stencil,
-            constraints: constraints,
-            A_factorized: llt,
-            impulse_u: compressed_impulse_u,
-            sparsity: sparsity,
-            spectral_compression: spectral_compression,
+        let mut covariance_spectra = Vec::with_capacity(9);
+        for component_a in 0..3 {
+            for component_b in 0..3 {
+                covariance_spectra.push(
+                    stencil
+                        .spectral_covariance_grid(component_a, component_b)
+                        .mapv(|value| value / covariance_scale),
+                );
+            }
         }
+
+        for spectrum in covariance_spectra.iter().skip(1) {
+            let impulse =
+                SpectralImpulseResponse::new(spectrum.clone(), kx.clone(), ky.clone(), kz.clone());
+            if impulse.impulse.iter().any(|value| value.norm() > 0.0) {
+                compression_indices = CompressionIndices::combine_all(vec![
+                    compression_indices,
+                    impulse.get_compression_indices(impulse_threshold),
+                ])
+                .unwrap();
+            }
+        }
+
+        let spectral_compression = compression_indices.total_compression_ratio();
+        let impulses = covariance_spectra
+            .into_iter()
+            .map(|spectrum| {
+                SpectralImpulseResponse::new(spectrum, kx.clone(), ky.clone(), kz.clone())
+                    .compress(compression_indices.clone())
+            })
+            .collect();
+
+        Ok(ConstrainedStencil {
+            stencil,
+            constraints,
+            observation_footprints,
+            A_factorized: factorized,
+            impulses,
+            sparsity,
+            spectral_compression,
+        })
     }
 
     pub fn turbulate(
@@ -134,66 +320,317 @@ impl ConstrainedStencil {
         seed: u64,
         parallel: bool,
     ) -> (Array3<f32>, Array3<f32>, Array3<f32>) {
-        let (U, V, W) = self.stencil.turbulate(ae, seed, parallel);
-
+        let (u, v, w) = self.stencil.turbulate(ae, seed, parallel);
+        let fields = [u, v, w];
         let (x, y, z) = self.stencil.p.get_axes();
-        // make U interpolator
-        let interp_uu = Interp3DOwned::new(
-            x.clone(),
-            y.clone(),
-            z.clone(),
-            U.clone(),
-            strategy::Linear,
-            Extrapolate::Error,
-        )
-        .unwrap();
-        // interpolate contemporaneous wind speeds
+        let mut observed = vec![0.0; self.constraints.len()];
 
-        let U_contemp: Vec<f32> = self
-            .constraints
-            .iter()
-            .map(|c| interp_uu.interpolate(&[c.x, c.y, c.z]).unwrap())
-            .collect();
-        //construct b matrix
-        let b = faer::col::Col::from_iter(
-            U_contemp
-                .iter()
-                .zip(&self.constraints)
-                .map(|(&u, c)| c.u - u),
-        );
-
-        //solve linear system
-        let Uweight: Vec<f32> = self.A_factorized.solve(&b).iter().map(|&x| x).collect();
-
-        //perform spectral superposition
-
-        // Calculate normalized spectral component grids
-
-        let U_f: CompressedSpectralImpulseResponse;
-        if !parallel {
-            //superimpose in serial
-            U_f = spectral_superposition_ser(&self.constraints, &self.impulse_u, Uweight);
-        } else {
-            //superimpose in parallel
-            U_f = spectral_superposition_par(&self.constraints, &self.impulse_u, &Uweight);
-            // let V_f: Array3<Complex32>;
-            // let W_f: Array3<Complex32>;
+        for (component, field) in fields.iter().enumerate() {
+            let interpolator = Interp3DOwned::new(
+                x.clone(),
+                y.clone(),
+                z.clone(),
+                field.clone(),
+                strategy::Linear,
+                Extrapolate::Error,
+            )
+            .unwrap();
+            for (i, constraint) in self.constraints.iter().enumerate() {
+                observed[i] += constraint.coefficients[component]
+                    * interpolator
+                        .interpolate(&[constraint.x, constraint.y, constraint.z])
+                        .unwrap();
+            }
         }
 
-        let mut U_f_exp: Array3<Complex32> = U_f.zero_pad_and_unroll_impulse();
-        let mut V_f_exp = Array3::<Complex32>::zeros(U_f_exp.dim());
-        let mut W_f_exp = Array3::<Complex32>::zeros(U_f_exp.dim());
+        let residual = faer::col::Col::from_iter(
+            observed
+                .iter()
+                .zip(&self.constraints)
+                .map(|(&value, constraint)| constraint.value - value),
+        );
+        let weights: Vec<f32> = self
+            .A_factorized
+            .solve(&residual)
+            .iter()
+            .map(|&value| value)
+            .collect();
 
-        // inverse 3d fourier transform
         let output_slice = s![
             ..self.stencil.p.Nx,
             ..self.stencil.p.Ny,
             ..self.stencil.p.Nz
         ];
-        let U: Array3<f32> = irfft3d(&mut U_f_exp).slice(output_slice).to_owned() + U;
-        let V: Array3<f32> = irfft3d(&mut V_f_exp).slice(output_slice).to_owned() + V;
-        let W: Array3<f32> = irfft3d(&mut W_f_exp).slice(output_slice).to_owned() + W;
+        let mut corrected = Vec::with_capacity(3);
+        for component in 0..3 {
+            let impulse = spectral_superposition_linear(
+                &self.constraints,
+                &self.observation_footprints,
+                &self.impulses,
+                component,
+                &weights,
+                parallel,
+            );
+            let mut expanded = impulse.zero_pad_and_unroll_impulse();
+            let correction = irfft3d(&mut expanded).slice(output_slice).to_owned();
+            corrected.push(fields[component].clone() + correction);
+        }
 
-        (U, V, W)
+        (
+            corrected.remove(0),
+            corrected.remove(0),
+            corrected.remove(0),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_params() -> StencilParams {
+        StencilParams {
+            L: 1.0,
+            gamma: 1.0,
+            Lx: 4.0,
+            Ly: 4.0,
+            Lz: 4.0,
+            Nx: 4,
+            Ny: 4,
+            Nz: 4,
+            aperiodic_x: false,
+            aperiodic_y: false,
+            aperiodic_z: false,
+        }
+    }
+
+    fn x_constraints() -> Vec<WindConstraint> {
+        vec![
+            WindConstraint {
+                x: 1.0,
+                y: 0.0,
+                z: 0.0,
+                coefficients: [1.0, 0.0, 0.0],
+                value: 0.0,
+            },
+            WindConstraint {
+                x: 2.0,
+                y: 0.0,
+                z: 0.0,
+                coefficients: [1.0, 0.0, 0.0],
+                value: 0.0,
+            },
+        ]
+    }
+
+    #[test]
+    fn correlation_matrix_uses_signed_periodic_lags() {
+        let correlation = Array3::from_shape_fn((4, 4, 4), |(i, _, _)| match i {
+            1 => -0.75,
+            3 => 0.25,
+            _ => 0.0,
+        });
+        let constraints = x_constraints();
+        let footprints = observation_footprints(&test_params(), &constraints).unwrap();
+        let matrix = constraint_correlation_matrix(&constraints, &footprints, 0.0, |_, _| {
+            correlation.clone()
+        });
+
+        assert!((matrix[[0, 1]] - 0.25).abs() < 1e-6);
+        assert!((matrix[[1, 0]] + 0.75).abs() < 1e-6);
+    }
+
+    #[test]
+    fn correlation_matrix_thresholds_by_absolute_value() {
+        let correlation = Array3::from_shape_fn((4, 4, 4), |(i, _, _)| match i {
+            0 => -0.5,
+            1 => -0.5,
+            3 => -0.05,
+            _ => 0.0,
+        });
+        let constraints = x_constraints();
+        let footprints = observation_footprints(&test_params(), &constraints).unwrap();
+        let matrix = constraint_correlation_matrix(&constraints, &footprints, 0.1, |_, _| {
+            correlation.clone()
+        });
+
+        assert!((matrix[[0, 0]] + 0.5).abs() < 1e-6);
+        assert_eq!(matrix[[0, 1]], 0.0);
+    }
+
+    #[test]
+    fn correlation_matrix_combines_all_velocity_components() {
+        let constraints = [WindConstraint {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            coefficients: [1.0, 1.0, 0.0],
+            value: 0.0,
+        }];
+        let footprints = observation_footprints(&test_params(), &constraints).unwrap();
+        let matrix = constraint_correlation_matrix(&constraints, &footprints, 0.0, |a, b| {
+            Array3::from_elem(
+                (4, 4, 4),
+                match (a, b) {
+                    (0, 0) => 1.0,
+                    (1, 1) => 4.0,
+                    (0, 1) => 0.5,
+                    _ => 0.0,
+                },
+            )
+        });
+
+        assert!((matrix[[0, 0]] - 5.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn correlation_matrix_supports_aperiodic_grid_shapes() {
+        let mut params = test_params();
+        params.aperiodic_x = true;
+        params.aperiodic_y = true;
+        params.aperiodic_z = true;
+        let constraints = x_constraints();
+        let footprints = observation_footprints(&params, &constraints).unwrap();
+        let matrix = constraint_correlation_matrix(&constraints, &footprints, 0.0, |_, _| {
+            Array3::zeros((7, 7, 4))
+        });
+        assert_eq!(matrix.dim(), (2, 2));
+    }
+
+    #[test]
+    fn shifted_covariance_response_matches_zero_lag_at_grid_node() {
+        let params = test_params();
+        let stencil = Stencil::from_params(
+            params.L,
+            params.gamma,
+            params.Lx,
+            params.Ly,
+            params.Lz,
+            params.Nx,
+            params.Ny,
+            params.Nz,
+            params.aperiodic_x,
+            params.aperiodic_y,
+            params.aperiodic_z,
+            0.0,
+            false,
+        );
+        let mut reference = stencil
+            .spectral_covariance_grid(0, 0)
+            .mapv(|value| Complex32::new(value, 0.0));
+        let scale = irfft3d(&mut reference)[[0, 0, 0]];
+        let (kx, ky, kz) = params.aperiodic_linear_wave_numbers();
+        let base = SpectralImpulseResponse::new(
+            stencil
+                .spectral_covariance_grid(0, 0)
+                .mapv(|value| value / scale),
+            kx.clone(),
+            ky.clone(),
+            kz.clone(),
+        );
+        let indices = base.get_compression_indices(0.0);
+        let mut impulses = Vec::with_capacity(3);
+        for component in 0..3 {
+            impulses.push(
+                SpectralImpulseResponse::new(
+                    stencil
+                        .spectral_covariance_grid(0, component)
+                        .mapv(|value| value / scale),
+                    kx.clone(),
+                    ky.clone(),
+                    kz.clone(),
+                )
+                .compress(indices.clone()),
+            );
+        }
+        let constraint = WindConstraint {
+            x: params.Lx / params.Nx as f32,
+            y: 0.0,
+            z: 0.0,
+            coefficients: [1.0, 0.0, 0.0],
+            value: 0.0,
+        };
+        let footprints = observation_footprints(&params, &[constraint.clone()]).unwrap();
+        let shifted =
+            spectral_superposition_linear(&[constraint], &footprints, &impulses, 0, &[1.0], false);
+        let mut shifted_spectrum = shifted.zero_pad_and_unroll_impulse();
+        let shifted_covariance = irfft3d(&mut shifted_spectrum);
+
+        assert!((shifted_covariance[[1, 0, 0]] - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn off_grid_constraints_use_trilinear_observation_weights() {
+        let params = test_params();
+        let constraints = [WindConstraint {
+            x: 0.5,
+            y: 1.25,
+            z: 2.5,
+            coefficients: [1.0, 0.0, 0.0],
+            value: 0.0,
+        }];
+        let footprints = observation_footprints(&params, &constraints).unwrap();
+        let covariance = Array3::from_shape_fn((4, 4, 4), |(i, _, _)| match i {
+            0 => 1.0,
+            1 | 3 => 0.5,
+            _ => 0.0,
+        });
+        let matrix = constraint_correlation_matrix(&constraints, &footprints, 0.0, |_, _| {
+            covariance.clone()
+        });
+
+        assert!((matrix[[0, 0]] - 0.75).abs() < 1e-6);
+        assert_eq!(footprints[0].len(), 8);
+    }
+
+    #[test]
+    fn off_grid_constrained_turbulence_matches_interpolated_observation() {
+        let params = test_params();
+        let stencil = Stencil::from_params(
+            params.L,
+            params.gamma,
+            params.Lx,
+            params.Ly,
+            params.Lz,
+            params.Nx,
+            params.Ny,
+            params.Nz,
+            params.aperiodic_x,
+            params.aperiodic_y,
+            params.aperiodic_z,
+            0.0,
+            false,
+        );
+        let constraint = WindConstraint {
+            x: 1.25,
+            y: 0.5,
+            z: 2.5,
+            coefficients: [1.0, 0.0, 0.0],
+            value: 0.7,
+        };
+        let constrained = ConstrainedStencil::try_new_with_observations(
+            stencil,
+            vec![constraint.clone()],
+            0.0,
+            0.0,
+        )
+        .unwrap();
+        let (u, _, _) = constrained.turbulate(0.2, 1234, false);
+        let (x, y, z) = params.get_axes();
+        let interpolator =
+            Interp3DOwned::new(x, y, z, u, strategy::Linear, Extrapolate::Error).unwrap();
+        let observed = interpolator
+            .interpolate(&[constraint.x, constraint.y, constraint.z])
+            .unwrap();
+
+        assert!((observed - constraint.value).abs() < 1e-4);
+    }
+
+    #[test]
+    fn constraints_outside_interpolation_domain_are_rejected() {
+        let mut constraint = x_constraints()[0].clone();
+        constraint.x = 4.0;
+        let error = observation_footprints(&test_params(), &[constraint]).unwrap_err();
+        assert!(error.contains("outside the interpolation domain"));
     }
 }

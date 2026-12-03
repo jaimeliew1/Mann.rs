@@ -76,6 +76,42 @@ for seed in range(5):
     stencil.turbulence(ae, seed).write(filename)
     print(f"Generated constrained box: {filename}")
 ```
+
+### Vector and LiDAR line-of-sight constraints
+
+At a grid location, you can constrain any combination of the three velocity
+components:
+
+```python
+Constraint(x=1000.0, y=0.0, z=100.0, u=8.5, v=0.2, w=-0.1)
+```
+
+For scalar observations such as a LiDAR radial velocity, provide coefficients
+in `(u, v, w)` order. For azimuth `theta` measured from +x toward +y and
+elevation `phi` above the horizontal, the beam direction is
+`(cos(phi) cos(theta), cos(phi) sin(theta), sin(phi))`. Reverse its sign if
+needed to match the instrument's positive radial-velocity convention:
+
+```python
+Constraint(
+    x=1000.0,
+    y=200.0,
+    z=100.0,
+    coefficients=(0.8, 0.6, 0.0),
+    value=8.5,
+)
+```
+
+The observation means `cu*u + cv*v + cw*w = value`. Constraints are
+deterministic point observations. If constraining turbulence fluctuations,
+subtract the mean-wind contribution from measured LOS velocities first.
+Noisy LiDAR measurements should be quality-filtered and averaged before using
+them as hard constraints.
+
+An executable CSV-based example with sample data is available in
+[`examples/example_06_lidar_los_constraints.py`](../../examples/example_06_lidar_los_constraints.py)
+and [`examples/lidar_los_sample.csv`](../../examples/lidar_los_sample.csv).
+
 # Technical Description of the Stencil
 ## Unconstrained Stencil
 The unconstrained stencil contains a 5-dimensional array that stores the spectral tensor decompositions for all wavenumbers in 3D space. This array encodes the complete statistical structure of the Mann turbulence model, including the energy distribution across different scales and the correlations between velocity components. Once computed, this spectral information can be combined with random phases to generate multiple independent turbulent realizations.
@@ -87,9 +123,11 @@ The constrained stencil includes additional precomputed data structures to effic
 
 This contains the decomposed correlation matrix between all constraint positions. The LU factorization enables fast solution of the linear system that determines constraint weights for each turbulent realization, avoiding expensive matrix inversions during generation.
 
-2. **Compressed Spectral Impulse Response Fields**
+2. **Compressed Spectral Covariance Responses**
 
-For each constraint point, the stencil stores compressed frequency-domain impulse response fields. During generation, these fields are:
+The stencil stores the nine ordered velocity-component covariance responses.
+During generation, the response for each requested linear observation is formed
+from its U, V, and W coefficients. The responses are:
 
 - Phase-shifted to match each constraint's spatial position
 

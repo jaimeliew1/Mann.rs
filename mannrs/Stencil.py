@@ -6,7 +6,14 @@ from typing import Literal, Optional, Union
 
 import numpy as np
 import toml
-from pydantic import BaseModel, Field, ValidationError, PositiveInt, PositiveFloat
+from pydantic import (
+    BaseModel,
+    Field,
+    PositiveFloat,
+    PositiveInt,
+    ValidationError,
+    model_validator,
+)
 
 from .mannrs import RustConstrainedStencil, RustStencil
 from .Windfield import Windfield
@@ -74,7 +81,11 @@ class Stencil(BaseModel, extra="allow"):
         tstart = perf_counter()
         if self.constrained:
             _constraints = np.array(
-                [[x.x, x.y, x.z, x.u] for x in self.constraint_spec.constraints],
+                [
+                    row
+                    for constraint in self.constraint_spec.constraints
+                    for row in constraint.to_observation_rows()
+                ],
                 dtype=np.float32,
             )
             stencil = RustConstrainedStencil(
@@ -226,7 +237,7 @@ class ConstraintSpec(BaseModel, extra="allow"):
 
 class Constraint(BaseModel, extra="allow"):
     """
-    A velocity constraint at a specific point in space.
+    One or more linear velocity constraints at a specific point in space.
     """
 
     x: float
@@ -235,17 +246,68 @@ class Constraint(BaseModel, extra="allow"):
     """Y-coordinate of the constraint point (m)."""
     z: float
     """Z-coordinate of the constraint point (m)."""
-    u: float
-    """Desired streamwise (x-direction) velocity at the constraint point (m/s)."""
+    u: Optional[float] = None
+    """Desired streamwise velocity (m/s)."""
+    v: Optional[float] = None
+    """Desired lateral velocity (m/s)."""
+    w: Optional[float] = None
+    """Desired vertical velocity (m/s)."""
+    coefficients: Optional[tuple[float, float, float]] = None
+    """Weights for a linear observation of (u, v, w)."""
+    value: Optional[float] = None
+    """Desired value of the weighted velocity observation (m/s)."""
 
     def __init__(self, *args, **kwargs):
-        try:
-            super().__init__(**kwargs)
-        except ValidationError:
-            if len(args) == 4:
-                super().__init__(x=args[0], y=args[1], z=args[2], u=args[3])
-            else:
-                raise
+        if args:
+            if len(args) != 4 or kwargs:
+                raise TypeError("positional constraints require exactly x, y, z, and u")
+            kwargs = dict(zip(("x", "y", "z", "u"), args))
+        super().__init__(**kwargs)
+
+    @model_validator(mode="after")
+    def validate_observation(self) -> Constraint:
+        component_values = (self.u, self.v, self.w)
+        has_component_values = any(value is not None for value in component_values)
+        has_linear_value = self.value is not None
+
+        if self.coefficients is not None or has_linear_value:
+            if self.coefficients is None or not has_linear_value:
+                raise ValueError("coefficients and value must be provided together")
+            if has_component_values:
+                raise ValueError("use either component values or a linear observation")
+            if not any(self.coefficients):
+                raise ValueError("linear observation coefficients cannot all be zero")
+        elif not has_component_values:
+            raise ValueError("provide at least one of u, v, w, or a linear observation")
+
+        return self
+
+    def to_observation_rows(
+        self,
+    ) -> list[tuple[float, float, float, float, float, float, float]]:
+        if self.coefficients is not None:
+            assert self.value is not None
+            coefficient_u, coefficient_v, coefficient_w = self.coefficients
+            return [
+                (
+                    self.x,
+                    self.y,
+                    self.z,
+                    coefficient_u,
+                    coefficient_v,
+                    coefficient_w,
+                    self.value,
+                )
+            ]
+
+        rows = []
+        if self.u is not None:
+            rows.append((self.x, self.y, self.z, 1.0, 0.0, 0.0, self.u))
+        if self.v is not None:
+            rows.append((self.x, self.y, self.z, 0.0, 1.0, 0.0, self.v))
+        if self.w is not None:
+            rows.append((self.x, self.y, self.z, 0.0, 0.0, 1.0, self.w))
+        return rows
 
 
 class TurbulenceSpec(BaseModel, extra="allow"):

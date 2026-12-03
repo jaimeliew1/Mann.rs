@@ -20,7 +20,7 @@ N_constraints = 200
 
 if __name__ == "__main__":
     # Generate constraints
-    x_constraint = np.linspace(0, Lx, N_constraints)
+    x_constraint = np.linspace(0, Lx, N_constraints, endpoint=False)
     u_constraint = 10 * np.sin(N_periods * np.pi * x_constraint / Lx) + 5 * np.sin(
         5.2 * N_periods * np.pi * x_constraint / Lx
     )
@@ -71,7 +71,7 @@ if __name__ == "__main__":
         ax.set_title(f"box {i + 1}")
 
     plt.figure()
-    x = np.linspace(0, Lx, Nx)
+    x = np.arange(Nx) * Lx / Nx
     for slice in U_slices:
         plt.plot(x, slice[:, 16])
     plt.plot(x_constraint, u_constraint, ".k", label="constraints")

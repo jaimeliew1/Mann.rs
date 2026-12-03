@@ -121,35 +121,30 @@ mod tests {
             utilities::freq_components(Lx, Ly, Lz, Nx, Ny, Nz);
         let ans_Kx = [
             0.,
-            0.56548667,
-            1.13097335,
-            1.69646001,
-            2.26194668,
-            -2.82743339,
-            -2.26194668,
-            -1.69646001,
-            -1.13097335,
-            -0.56548667,
+            0.62831855,
+            1.25663710,
+            1.88495565,
+            2.51327419,
+            -3.14159274,
+            -2.51327419,
+            -1.88495565,
+            -1.25663710,
+            -0.62831855,
         ];
         let ans_Ky = [
             0.,
-            0.28274334,
-            0.56548668,
-            0.84822999,
-            1.13097335,
-            -1.41371668,
-            -1.13097335,
-            -0.84822999,
-            -0.56548668,
-            -0.28274334,
+            0.31415927,
+            0.62831855,
+            0.94247782,
+            1.25663710,
+            -1.57079637,
+            -1.25663710,
+            -0.94247782,
+            -0.62831855,
+            -0.31415927,
         ];
         let ans_Kz = [
-            0.,
-            0.18849556,
-            0.37699112,
-            0.56548668,
-            0.75398224,
-            0.94247780,
+            0., 0.20943952, 0.41887903, 0.62831855, 0.83775806, 1.04719758,
         ];
         Kx.into_iter()
             .zip(ans_Kx.iter())
@@ -181,7 +176,7 @@ mod tests {
     }
 
     #[test]
-    fn test_get_axes_physical_box_spacing() {
+    fn test_get_axes_fft_grid_spacing() {
         let p = crate::unconstrained::StencilParams {
             L: 1.0,
             gamma: 0.0,
@@ -197,27 +192,18 @@ mod tests {
         };
         let (x, y, z) = p.get_axes();
         assert_eq!(x[0], 0.0);
-        assert_eq!(x[9], 10.0);
-        assert_eq!(y[9], 20.0);
-        assert_eq!(z[9], 30.0);
+        assert_eq!(x[9], 9.0);
+        assert_eq!(y[9], 18.0);
+        assert_eq!(z[9], 27.0);
+        assert!((x[1] - x[0] - p.Lx / p.Nx as f32).abs() < TOL);
+        assert!((y[1] - y[0] - p.Ly / p.Ny as f32).abs() < TOL);
+        assert!((z[1] - z[0] - p.Lz / p.Nz as f32).abs() < TOL);
     }
 
     #[test]
     fn test_constrained_stencil_preserves_constraint_point() {
         let stencil = Stencil::from_params(
-            1.0,
-            0.0,
-            10.0,
-            10.0,
-            10.0,
-            8,
-            8,
-            8,
-            false,
-            false,
-            false,
-            0.0,
-            false,
+            1.0, 0.0, 10.0, 10.0, 10.0, 8, 8, 8, false, false, false, 0.0, false,
         );
         let ae = 1.0;
         let seed = 42;
@@ -240,7 +226,7 @@ mod tests {
     }
 
     #[test]
-    fn test_axes_physical_box_convention() {
+    fn test_axes_fft_box_convention() {
         let p = crate::unconstrained::StencilParams {
             L: 1.0,
             gamma: 0.0,
@@ -261,19 +247,16 @@ mod tests {
         assert_eq!(z.len(), p.Nz);
 
         assert!((x[0] - 0.0).abs() < TOL);
-        assert!((x[p.Nx - 1] - p.Lx).abs() < TOL);
-        assert!((x[p.Nx - 1] - x[0] - p.Lx).abs() < TOL);
-        assert!((x[1] - x[0] - p.Lx / ((p.Nx - 1) as f32)).abs() < TOL);
+        assert!((x[p.Nx - 1] - p.Lx * (p.Nx - 1) as f32 / p.Nx as f32).abs() < TOL);
+        assert!((x[1] - x[0] - p.Lx / p.Nx as f32).abs() < TOL);
 
         assert!((y[0] - 0.0).abs() < TOL);
-        assert!((y[p.Ny - 1] - p.Ly).abs() < TOL);
-        assert!((y[p.Ny - 1] - y[0] - p.Ly).abs() < TOL);
-        assert!((y[1] - y[0] - p.Ly / ((p.Ny - 1) as f32)).abs() < TOL);
+        assert!((y[p.Ny - 1] - p.Ly * (p.Ny - 1) as f32 / p.Ny as f32).abs() < TOL);
+        assert!((y[1] - y[0] - p.Ly / p.Ny as f32).abs() < TOL);
 
         assert!((z[0] - 0.0).abs() < TOL);
-        assert!((z[p.Nz - 1] - p.Lz).abs() < TOL);
-        assert!((z[p.Nz - 1] - z[0] - p.Lz).abs() < TOL);
-        assert!((z[1] - z[0] - p.Lz / ((p.Nz - 1) as f32)).abs() < TOL);
+        assert!((z[p.Nz - 1] - p.Lz * (p.Nz - 1) as f32 / p.Nz as f32).abs() < TOL);
+        assert!((z[1] - z[0] - p.Lz / p.Nz as f32).abs() < TOL);
     }
 
     #[test]
@@ -296,10 +279,10 @@ mod tests {
         assert_eq!(kx.len(), p.Nx);
         assert_eq!(ky.len(), p.Ny);
         assert_eq!(kz.len(), p.Nz / 2 + 1);
-        assert!((kx[1] - 0.09).abs() < TOL);
-        assert!((ky[1] - 0.045).abs() < TOL);
-        assert!((kz[1] - 0.03).abs() < TOL);
-        assert!((kx[p.Nx - 1] + 0.09).abs() < TOL);
+        assert!((kx[1] - 0.1).abs() < TOL);
+        assert!((ky[1] - 0.05).abs() < TOL);
+        assert!((kz[1] - 1.0 / 30.0).abs() < TOL);
+        assert!((kx[p.Nx - 1] + 0.1).abs() < TOL);
     }
 
     #[test]
@@ -320,15 +303,14 @@ mod tests {
 
         let (kx, ky, kz) = p.aperiodic_linear_wave_numbers();
         let Nx_ext = 2 * p.Nx - 1;
-        let Lx_ext = 2.0 * p.Lx;
 
         assert_eq!(kx.len(), Nx_ext);
         assert_eq!(ky.len(), p.Ny);
         assert_eq!(kz.len(), p.Nz / 2 + 1);
-        assert!((kx[1] - 0.04736842).abs() < TOL);
-        assert!((kx[Nx_ext - 1] + 0.04736842).abs() < TOL);
-        assert!((ky[1] - 0.045).abs() < TOL);
-        assert!((kz[1] - 0.03).abs() < TOL);
+        assert!((kx[1] - 1.0 / Nx_ext as f32).abs() < TOL);
+        assert!((kx[Nx_ext - 1] + 1.0 / Nx_ext as f32).abs() < TOL);
+        assert!((ky[1] - 0.05).abs() < TOL);
+        assert!((kz[1] - 1.0 / 30.0).abs() < TOL);
     }
 
     #[test]
