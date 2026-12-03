@@ -4,6 +4,7 @@ from mannrs.CLI import CLI
 import toml
 import pytest
 import numpy as np
+from scipy.interpolate import RegularGridInterpolator
 
 
 # Test parameters
@@ -231,13 +232,13 @@ def test_unconstrained_coordinates(unconstrained_wind_field):
     assert np.all(np.diff(unconstrained_wind_field.y) > 0)
     assert np.all(np.diff(unconstrained_wind_field.z) > 0)
     
-    # Check domain extents match parameters
-    assert np.isclose(unconstrained_wind_field.x[-1] - unconstrained_wind_field.x[0], 
-                      params["Lx"], rtol=0.01)
-    assert np.isclose(unconstrained_wind_field.y[-1] - unconstrained_wind_field.y[0], 
-                      params["Ly"], rtol=0.01)
-    assert np.isclose(unconstrained_wind_field.z[-1] - unconstrained_wind_field.z[0], 
-                      params["Lz"], rtol=0.01)
+    # FFT grid coordinates cover the half-open domain [0, L).
+    assert np.isclose(unconstrained_wind_field.x[0], 0.0)
+    assert np.isclose(unconstrained_wind_field.x[-1], params["Lx"] * (params["Nx"] - 1) / params["Nx"])
+    assert np.isclose(unconstrained_wind_field.y[0], 0.0)
+    assert np.isclose(unconstrained_wind_field.y[-1], params["Ly"] * (params["Ny"] - 1) / params["Ny"])
+    assert np.isclose(unconstrained_wind_field.z[0], 0.0)
+    assert np.isclose(unconstrained_wind_field.z[-1], params["Lz"] * (params["Nz"] - 1) / params["Nz"])
 
 
 # ===== Constrained Turbulence Tests =====
@@ -305,6 +306,101 @@ def test_multiple_constraints_along_line():
     wf = stencil.turbulence(ae, seed)
     
     assert wf.U.shape == (params["Nx"], params["Ny"], params["Nz"])
+
+
+def test_vector_and_linear_constraints():
+    x_step = params["Lx"] / params["Nx"]
+    y_step = params["Ly"] / params["Ny"]
+    z_step = params["Lz"] / params["Nz"]
+    constraints = [
+        Constraint(
+            x=x_step,
+            y=y_step,
+            z=z_step,
+            u=0.5,
+            v=-0.25,
+            w=0.1,
+        ),
+        Constraint(
+            x=2 * x_step,
+            y=y_step,
+            z=z_step,
+            coefficients=(0.8, 0.6, 0.0),
+            value=0.2,
+        ),
+    ]
+    stencil = (
+        Stencil(**params, parallel=False)
+        .constrain(
+            constraints,
+            spectral_compression_target=0.0,
+            corr_thres=0.0,
+        )
+        .build()
+    )
+    wind = stencil.turbulence(ae, seed, parallel=False)
+
+    first = (
+        np.argmin(np.abs(wind.x - x_step)),
+        np.argmin(np.abs(wind.y - y_step)),
+        np.argmin(np.abs(wind.z - z_step)),
+    )
+    second = (
+        np.argmin(np.abs(wind.x - 2 * x_step)),
+        first[1],
+        first[2],
+    )
+    assert np.isclose(wind.U[first], 0.5, atol=2e-3)
+    assert np.isclose(wind.V[first], -0.25, atol=2e-3)
+    assert np.isclose(wind.W[first], 0.1, atol=2e-3)
+    assert np.isclose(0.8 * wind.U[second] + 0.6 * wind.V[second], 0.2, atol=2e-3)
+
+
+def test_constraint_requires_valid_observation():
+    with pytest.raises(ValueError):
+        Constraint(x=0.0, y=0.0, z=0.0)
+    with pytest.raises(ValueError):
+        Constraint(
+            x=0.0,
+            y=0.0,
+            z=0.0,
+            coefficients=(0.0, 0.0, 0.0),
+            value=1.0,
+        )
+
+
+def test_off_grid_constraint_observation_is_preserved():
+    point = (106.25, 106.25, 106.25)
+    coefficients = (0.8, 0.48, 0.36)
+    target = 0.7
+    stencil = (
+        Stencil(**params, parallel=False)
+        .constrain(
+            [
+                Constraint(
+                    x=point[0],
+                    y=point[1],
+                    z=point[2],
+                    coefficients=coefficients,
+                    value=target,
+                )
+            ],
+            spectral_compression_target=0.0,
+            corr_thres=0.0,
+        )
+        .build()
+    )
+    wind = stencil.turbulence(ae, seed)
+    interpolators = [
+        RegularGridInterpolator((wind.x, wind.y, wind.z), component, bounds_error=True)
+        for component in (wind.U, wind.V, wind.W)
+    ]
+    observed = sum(
+        coefficient * interpolator([point])[0]
+        for coefficient, interpolator in zip(coefficients, interpolators)
+    )
+
+    assert observed == pytest.approx(target, abs=1e-4)
 
 
 # ===== Constraint Class Tests =====

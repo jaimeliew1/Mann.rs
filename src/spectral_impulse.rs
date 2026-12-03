@@ -7,7 +7,7 @@ use std::fmt::Debug;
 use rayon::prelude::*;
 
 use crate::utilities::{bisect_positive, roll_1d_array, roll_3d_array};
-use crate::Constraint;
+use crate::{Constraint, WindConstraint};
 
 pub struct SpectralImpulseResponse {
     pub impulse: Array3<Complex32>,
@@ -41,6 +41,15 @@ pub struct CompressionIndices {
     iymax: usize,
     izmax: usize,
 }
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct GridObservationNode {
+    pub indices: [usize; 3],
+    pub position: [f32; 3],
+    pub weight: f32,
+}
+
+pub(crate) type ObservationFootprint = Vec<GridObservationNode>;
 
 impl CompressionIndices {
     /// Returns the bounding `CompressionIndices` that encloses all given indices.
@@ -147,7 +156,11 @@ impl SpectralImpulseResponse {
                 izmax: Nz_exp,
             };
         }
-        let impulse_max: f32 = self.impulse.iter().map(|x| x.re).fold(f32::NAN, f32::max);
+        let impulse_max: f32 = self
+            .impulse
+            .iter()
+            .map(|value| value.norm())
+            .fold(0.0, f32::max);
 
         let ixmin: usize = self
             .impulse
@@ -262,6 +275,94 @@ impl CompressedSpectralImpulseResponse {
         let out: Array3<Complex32> =
             roll_3d_array(&out, &(-self.xroll), &(-self.yroll), &(-self.zroll));
         out
+    }
+}
+
+pub(crate) fn spectral_superposition_linear(
+    constraints: &[WindConstraint],
+    footprints: &[ObservationFootprint],
+    impulses: &[CompressedSpectralImpulseResponse],
+    output_component: usize,
+    weights: &[f32],
+    parallel: bool,
+) -> CompressedSpectralImpulseResponse {
+    let base_impulse = &impulses[output_component * 3];
+    let (nx, ny, nz) = (
+        base_impulse.kx.len(),
+        base_impulse.ky.len(),
+        base_impulse.kz.len(),
+    );
+    let kx_mesh = Array3::from_shape_fn((nx, ny, nz), |(i, _, _)| {
+        Complex32::new(base_impulse.kx[i], 0.0)
+    });
+    let ky_mesh = Array3::from_shape_fn((nx, ny, nz), |(_, j, _)| {
+        Complex32::new(base_impulse.ky[j], 0.0)
+    });
+    let kz_mesh = Array3::from_shape_fn((nx, ny, nz), |(_, _, k)| {
+        Complex32::new(base_impulse.kz[k], 0.0)
+    });
+    let two_pi_i = Complex32::new(0.0, -2.0 * std::f32::consts::PI);
+
+    let add_observation = |accumulator: &mut Array3<Complex32>,
+                           constraint: &WindConstraint,
+                           footprint: &ObservationFootprint,
+                           weight: f32| {
+        let response = &impulses[output_component * 3].impulse * constraint.coefficients[0]
+            + &impulses[output_component * 3 + 1].impulse * constraint.coefficients[1]
+            + &impulses[output_component * 3 + 2].impulse * constraint.coefficients[2];
+        let mut phase = Array3::<Complex32>::zeros((nx, ny, nz));
+        for node in footprint {
+            let node_phase = (two_pi_i
+                * (&kx_mesh * node.position[0]
+                    + &ky_mesh * node.position[1]
+                    + &kz_mesh * node.position[2]))
+                .mapv(|value| value.exp());
+            phase += &(node_phase * node.weight);
+        }
+        *accumulator += &(&phase * &(response * weight));
+    };
+
+    let impulse = if parallel {
+        constraints
+            .iter()
+            .zip(weights.iter())
+            .zip(footprints.iter())
+            .par_bridge()
+            .fold(
+                || Array3::<Complex32>::zeros((nx, ny, nz)),
+                |mut accumulator, ((constraint, &weight), footprint)| {
+                    add_observation(&mut accumulator, constraint, footprint, weight);
+                    accumulator
+                },
+            )
+            .reduce(
+                || Array3::<Complex32>::zeros((nx, ny, nz)),
+                |mut accumulator, partial| {
+                    accumulator += &partial;
+                    accumulator
+                },
+            )
+    } else {
+        let mut accumulator = Array3::<Complex32>::zeros((nx, ny, nz));
+        for ((constraint, &weight), footprint) in constraints
+            .iter()
+            .zip(weights.iter())
+            .zip(footprints.iter())
+        {
+            add_observation(&mut accumulator, constraint, footprint, weight);
+        }
+        accumulator
+    };
+
+    CompressedSpectralImpulseResponse {
+        impulse,
+        kx: base_impulse.kx.clone(),
+        ky: base_impulse.ky.clone(),
+        kz: base_impulse.kz.clone(),
+        xroll: base_impulse.xroll,
+        yroll: base_impulse.yroll,
+        zroll: base_impulse.zroll,
+        indices: base_impulse.indices.clone(),
     }
 }
 

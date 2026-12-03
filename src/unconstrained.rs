@@ -9,7 +9,7 @@ use std::f32::consts::PI;
 
 use ndarray::parallel::prelude::*;
 use ndarray::prelude::*;
-use ndarray::{linspace, Zip};
+use ndarray::Zip;
 
 #[derive(Debug, Clone)]
 pub struct StencilParams {
@@ -27,25 +27,24 @@ pub struct StencilParams {
 }
 
 impl StencilParams {
+    /// Returns FFT sample coordinates on the half-open domain `[0, L)`.
     pub fn get_axes(&self) -> (Array1<f32>, Array1<f32>, Array1<f32>) {
         (
-            Array1::from_iter((0..self.Nx).map(|i| i as f32 * self.Lx / ((self.Nx - 1) as f32))),
-            Array1::from_iter((0..self.Ny).map(|j| j as f32 * self.Ly / ((self.Ny - 1) as f32))),
-            Array1::from_iter((0..self.Nz).map(|k| k as f32 * self.Lz / ((self.Nz - 1) as f32))),
+            Array1::from_iter((0..self.Nx).map(|i| i as f32 * self.Lx / self.Nx as f32)),
+            Array1::from_iter((0..self.Ny).map(|i| i as f32 * self.Ly / self.Ny as f32)),
+            Array1::from_iter((0..self.Nz).map(|i| i as f32 * self.Lz / self.Nz as f32)),
         )
     }
 
     pub fn linear_wave_numbers(&self) -> (Array1<f32>, Array1<f32>, Array1<f32>) {
-        // Calculate linear wave number arrays for a physical box where L = (N - 1) * dx.
-        let kxs: Array1<f32> = fftfreq(self.Nx, self.Lx / ((self.Nx - 1) as f32));
-        let kys: Array1<f32> = fftfreq(self.Ny, self.Ly / ((self.Ny - 1) as f32));
-        let kzs: Array1<f32> = rfftfreq(self.Nz, self.Lz / ((self.Nz - 1) as f32));
+        let kxs: Array1<f32> = fftfreq(self.Nx, self.Lx / self.Nx as f32);
+        let kys: Array1<f32> = fftfreq(self.Ny, self.Ly / self.Ny as f32);
+        let kzs: Array1<f32> = rfftfreq(self.Nz, self.Lz / self.Nz as f32);
         (kxs, kys, kzs)
     }
 
     pub fn aperiodic_linear_wave_numbers(&self) -> (Array1<f32>, Array1<f32>, Array1<f32>) {
-        // Calculate linear wave number arrays for an aperiodic extension of the
-        // physical box.
+        // Use the physical grid spacing for the aperiodic extension.
         let Nx: usize = if self.aperiodic_x {
             2 * self.Nx - 1
         } else {
@@ -57,37 +56,20 @@ impl StencilParams {
             self.Ny
         };
         let Nz: usize = if self.aperiodic_z {
-            2 * self.Nz - 1
+            2 * self.Nz
         } else {
             self.Nz
         };
 
-        let Lx: f32 = if self.aperiodic_x {
-            2.0 * self.Lx
-        } else {
-            self.Lx
-        };
-        let Ly: f32 = if self.aperiodic_y {
-            2.0 * self.Ly
-        } else {
-            self.Ly
-        };
-        let Lz: f32 = if self.aperiodic_z {
-            2.0 * self.Lz
-        } else {
-            self.Lz
-        };
-        let kxs: Array1<f32> = fftfreq(Nx, Lx / ((Nx - 1) as f32));
-        let kys: Array1<f32> = fftfreq(Ny, Ly / ((Ny - 1) as f32));
-        let kzs: Array1<f32> = rfftfreq(Nz, Lz / ((Nz - 1) as f32));
+        let kxs: Array1<f32> = fftfreq(Nx, self.Lx / self.Nx as f32);
+        let kys: Array1<f32> = fftfreq(Ny, self.Ly / self.Ny as f32);
+        let kzs: Array1<f32> = rfftfreq(Nz, self.Lz / self.Nz as f32);
         (kxs, kys, kzs)
     }
     pub fn angular_wave_numbers(&self) -> (Array1<f32>, Array1<f32>, Array1<f32>) {
-        // Calculate angular wave number arrays consistent with a physical box
-        // where L = (N - 1) * dx.
-        let kxs: Array1<f32> = 2.0 * PI * fftfreq(self.Nx, self.Lx / ((self.Nx - 1) as f32));
-        let kys: Array1<f32> = 2.0 * PI * fftfreq(self.Ny, self.Ly / ((self.Ny - 1) as f32));
-        let kzs: Array1<f32> = 2.0 * PI * rfftfreq(self.Nz, self.Lz / ((self.Nz - 1) as f32));
+        let kxs: Array1<f32> = 2.0 * PI * fftfreq(self.Nx, self.Lx / self.Nx as f32);
+        let kys: Array1<f32> = 2.0 * PI * fftfreq(self.Ny, self.Ly / self.Ny as f32);
+        let kzs: Array1<f32> = 2.0 * PI * rfftfreq(self.Nz, self.Lz / self.Nz as f32);
         (kxs, kys, kzs)
     }
 }
@@ -194,7 +176,7 @@ impl Stencil {
             self.p.Ny
         };
         let Nz: usize = if self.p.aperiodic_z {
-            2 * self.p.Nz - 1
+            2 * self.p.Nz
         } else {
             self.p.Nz
         };
@@ -302,6 +284,31 @@ impl Stencil {
         )
     }
 
+    /// Returns one component of the spectral covariance tensor `D * D^T`.
+    pub fn spectral_covariance_grid(
+        &self,
+        component_a: usize,
+        component_b: usize,
+    ) -> Array3<f32> {
+        let (nx, ny, nz_half, _, _) = self.stencil.dim();
+        let mut covariance = Array3::<f32>::zeros((nx, ny, nz_half));
+
+        for random_component in 0..3 {
+            Zip::from(&mut covariance)
+                .and(
+                    self.stencil
+                        .slice(s![.., .., .., component_a, random_component]),
+                )
+                .and(
+                    self.stencil
+                        .slice(s![.., .., .., component_b, random_component]),
+                )
+                .for_each(|sum, &a, &b| *sum += a * b);
+        }
+
+        covariance
+    }
+
     /// Returns the normalized correlation matrices from a stencil of shape `(Nx,
     /// Ny, Nz, 3, 3)`.
     ///
@@ -360,11 +367,11 @@ impl Stencil {
 pub fn stencilate_par(p: StencilParams) -> Array5<f32> {
     let Nx: usize = if p.aperiodic_x { 2 * p.Nx - 1 } else { p.Nx };
     let Ny: usize = if p.aperiodic_y { 2 * p.Ny - 1 } else { p.Ny };
-    let Nz: usize = if p.aperiodic_z { 2 * p.Nz - 1 } else { p.Nz };
+    let Nz: usize = if p.aperiodic_z { 2 * p.Nz } else { p.Nz };
 
-    let Lx: f32 = if p.aperiodic_x { 2.0 * p.Lx } else { p.Lx };
-    let Ly: f32 = if p.aperiodic_y { 2.0 * p.Ly } else { p.Ly };
-    let Lz: f32 = if p.aperiodic_z { 2.0 * p.Lz } else { p.Lz };
+    let Lx = Nx as f32 * p.Lx / p.Nx as f32;
+    let Ly = Ny as f32 * p.Ly / p.Ny as f32;
+    let Lz = Nz as f32 * p.Lz / p.Nz as f32;
 
     let mut stencil: Array5<f32> = Array5::zeros((Nx, Ny, Nz / 2 + 1, 3, 3));
     let (Kx, Ky, Kz): (Array1<f32>, Array1<f32>, Array1<f32>) =
@@ -388,11 +395,11 @@ pub fn stencilate_par(p: StencilParams) -> Array5<f32> {
 pub fn stencilate_sinc_par(p: &StencilParams, sinc_thres: f32) -> Array5<f32> {
     let Nx: usize = if p.aperiodic_x { 2 * p.Nx - 1 } else { p.Nx };
     let Ny: usize = if p.aperiodic_y { 2 * p.Ny - 1 } else { p.Ny };
-    let Nz: usize = if p.aperiodic_z { 2 * p.Nz - 1 } else { p.Nz };
+    let Nz: usize = if p.aperiodic_z { 2 * p.Nz } else { p.Nz };
 
-    let Lx: f32 = if p.aperiodic_x { 2.0 * p.Lx } else { p.Lx };
-    let Ly: f32 = if p.aperiodic_y { 2.0 * p.Ly } else { p.Ly };
-    let Lz: f32 = if p.aperiodic_z { 2.0 * p.Lz } else { p.Lz };
+    let Lx = Nx as f32 * p.Lx / p.Nx as f32;
+    let Ly = Ny as f32 * p.Ly / p.Ny as f32;
+    let Lz = Nz as f32 * p.Lz / p.Nz as f32;
 
     let mut stencil: Array5<f32> = Array5::zeros((Nx, Ny, Nz / 2 + 1, 3, 3));
     let (Kx, Ky, Kz): (Array1<f32>, Array1<f32>, Array1<f32>) =
@@ -428,11 +435,11 @@ pub fn partial_turbulate_par(
 ) -> (Array3<Complex32>, Array3<Complex32>, Array3<Complex32>) {
     let Nx: usize = if p.aperiodic_x { 2 * p.Nx - 1 } else { p.Nx };
     let Ny: usize = if p.aperiodic_y { 2 * p.Ny - 1 } else { p.Ny };
-    let Nz: usize = if p.aperiodic_z { 2 * p.Nz - 1 } else { p.Nz };
+    let Nz: usize = if p.aperiodic_z { 2 * p.Nz } else { p.Nz };
 
-    let Lx: f32 = if p.aperiodic_x { 2.0 * p.Lx } else { p.Lx };
-    let Ly: f32 = if p.aperiodic_y { 2.0 * p.Ly } else { p.Ly };
-    let Lz: f32 = if p.aperiodic_z { 2.0 * p.Lz } else { p.Lz };
+    let Lx = Nx as f32 * p.Lx / p.Nx as f32;
+    let Ly = Ny as f32 * p.Ly / p.Ny as f32;
+    let Lz = Nz as f32 * p.Lz / p.Nz as f32;
 
     let KVolScaleFac: Complex32 = Complex::new(
         2.0 * (Nx * Ny * (Nz / 2 + 1)) as f32 * ((8.0 * ae * PI.powi(3)) / (Lx * Ly * Lz)).sqrt(),
@@ -520,11 +527,11 @@ pub fn stencilate(
 pub fn stencilate_sinc(p: &StencilParams, sinc_thres: f32) -> Array5<f32> {
     let Nx: usize = if p.aperiodic_x { 2 * p.Nx - 1 } else { p.Nx };
     let Ny: usize = if p.aperiodic_y { 2 * p.Ny - 1 } else { p.Ny };
-    let Nz: usize = if p.aperiodic_z { 2 * p.Nz - 1 } else { p.Nz };
+    let Nz: usize = if p.aperiodic_z { 2 * p.Nz } else { p.Nz };
 
-    let Lx: f32 = if p.aperiodic_x { 2.0 * p.Lx } else { p.Lx };
-    let Ly: f32 = if p.aperiodic_y { 2.0 * p.Ly } else { p.Ly };
-    let Lz: f32 = if p.aperiodic_z { 2.0 * p.Lz } else { p.Lz };
+    let Lx = Nx as f32 * p.Lx / p.Nx as f32;
+    let Ly = Ny as f32 * p.Ly / p.Ny as f32;
+    let Lz = Nz as f32 * p.Lz / p.Nz as f32;
 
     let mut stencil: Array5<f32> = Array5::zeros((Nx, Ny, Nz / 2 + 1, 3, 3));
     let (Kx, Ky, Kz): (Array1<f32>, Array1<f32>, Array1<f32>) =
@@ -560,11 +567,11 @@ pub fn partial_turbulate(
 ) -> (Array3<Complex32>, Array3<Complex32>, Array3<Complex32>) {
     let Nx: usize = if p.aperiodic_x { 2 * p.Nx - 1 } else { p.Nx };
     let Ny: usize = if p.aperiodic_y { 2 * p.Ny - 1 } else { p.Ny };
-    let Nz: usize = if p.aperiodic_z { 2 * p.Nz - 1 } else { p.Nz };
+    let Nz: usize = if p.aperiodic_z { 2 * p.Nz } else { p.Nz };
 
-    let Lx: f32 = if p.aperiodic_x { 2.0 * p.Lx } else { p.Lx };
-    let Ly: f32 = if p.aperiodic_y { 2.0 * p.Ly } else { p.Ly };
-    let Lz: f32 = if p.aperiodic_z { 2.0 * p.Lz } else { p.Lz };
+    let Lx = Nx as f32 * p.Lx / p.Nx as f32;
+    let Ly = Ny as f32 * p.Ly / p.Ny as f32;
+    let Lz = Nz as f32 * p.Lz / p.Nz as f32;
 
     let KVolScaleFac: Complex32 = Complex::new(
         2.0 * (Nx * Ny * (Nz / 2 + 1)) as f32 * ((8.0 * ae * PI.powi(3)) / (Lx * Ly * Lz)).sqrt(),

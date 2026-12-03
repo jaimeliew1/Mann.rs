@@ -66,8 +66,8 @@ def encode_image_as_constraint_field(
 
     # Convert image pixels to constraints
     constraints: list[Constraint] = []
-    y_coords: np.ndarray = np.linspace(0, Ly, resolution)
-    z_coords: np.ndarray = np.linspace(0, Lz, resolution)
+    y_coords: np.ndarray = np.linspace(0, Ly, resolution, endpoint=False)
+    z_coords: np.ndarray = np.linspace(0, Lz, resolution, endpoint=False)
 
     for i, y in enumerate(y_coords):
         for j, z in enumerate(z_coords):

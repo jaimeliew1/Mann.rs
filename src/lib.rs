@@ -21,7 +21,7 @@ use ndarray::prelude::*;
 
 pub use self::tensors::Tensors;
 pub use self::unconstrained::{Stencil, StencilParams};
-pub use self::constrained::{ConstrainedStencil, Constraint};
+pub use self::constrained::{ConstrainedStencil, Constraint, WindConstraint};
 pub use self::spectral_impulse::SpectralImpulseResponse;
 use self::utilities::trapezoidal_integral_2d;
 use tensors::Tensors::{Sheared, TensorGenerator};

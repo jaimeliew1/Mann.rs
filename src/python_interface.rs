@@ -1,11 +1,63 @@
 use crate::utilities;
 use crate::Tensors::*;
-use crate::{ConstrainedStencil, Constraint, Stencil};
+use crate::{ConstrainedStencil, Stencil, WindConstraint};
 use ndarray::{Array1, Array3};
 use numpy::{
     Complex32, PyArray1, PyArray2, PyArray3, PyReadonlyArray1, PyReadonlyArray2, ToPyArray,
 };
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+
+fn parse_wind_constraints(constraints: PyReadonlyArray2<'_, f32>) -> PyResult<Vec<WindConstraint>> {
+    let rows = constraints.as_array();
+    let columns = rows.ncols();
+    if columns != 4 && columns != 7 {
+        return Err(PyValueError::new_err(
+            "constraints must have 4 columns [x, y, z, u] or 7 columns [x, y, z, cu, cv, cw, value]",
+        ));
+    }
+
+    rows.rows()
+        .into_iter()
+        .map(|row| {
+            let constraint = if columns == 4 {
+                WindConstraint {
+                    x: row[0],
+                    y: row[1],
+                    z: row[2],
+                    coefficients: [1.0, 0.0, 0.0],
+                    value: row[3],
+                }
+            } else {
+                WindConstraint {
+                    x: row[0],
+                    y: row[1],
+                    z: row[2],
+                    coefficients: [row[3], row[4], row[5]],
+                    value: row[6],
+                }
+            };
+            if ![constraint.x, constraint.y, constraint.z, constraint.value]
+                .iter()
+                .all(|value| value.is_finite())
+                || !constraint
+                    .coefficients
+                    .iter()
+                    .all(|value| value.is_finite())
+            {
+                return Err(PyValueError::new_err(
+                    "constraint coordinates, coefficients, and values must be finite",
+                ));
+            }
+            if constraint.coefficients.iter().all(|&value| value == 0.0) {
+                return Err(PyValueError::new_err(
+                    "each constraint must have at least one nonzero coefficient",
+                ));
+            }
+            Ok(constraint)
+        })
+        .collect()
+}
 
 #[pyclass]
 struct RustStencil {
@@ -16,7 +68,6 @@ struct RustStencil {
 struct RustConstrainedStencil {
     stencil: ConstrainedStencil,
 }
-
 
 #[pymethods]
 impl RustStencil {
@@ -56,30 +107,20 @@ impl RustStencil {
     }
     fn constrain<'py>(
         &self,
-        py: Python<'py>,
+        _py: Python<'py>,
         constraints: PyReadonlyArray2<'py, f32>,
         corr_thres: f32,
         spectral_compression_target: f64,
-    ) -> RustConstrainedStencil {
-        let mut constraints_new: Vec<Constraint> = Vec::new();
-        for row in constraints.as_array().rows() {
-            let slice = row.as_slice().unwrap();
-            let (x, y, z, u) = (slice[0], slice[1], slice[2], slice[3]);
-            constraints_new.push(Constraint {
-                x: x,
-                y: y,
-                z: z,
-                u: u,
-            });
-        }
-        RustConstrainedStencil {
-            stencil: ConstrainedStencil::new(
-                self.stencil.clone(),
-                constraints_new,
-                corr_thres,
-                spectral_compression_target,
-            ),
-        }
+    ) -> PyResult<RustConstrainedStencil> {
+        let constraints_new = parse_wind_constraints(constraints)?;
+        let stencil = ConstrainedStencil::try_new_with_observations(
+            self.stencil.clone(),
+            constraints_new,
+            corr_thres,
+            spectral_compression_target,
+        )
+        .map_err(PyValueError::new_err)?;
+        Ok(RustConstrainedStencil { stencil })
     }
     fn turbulence<'py>(
         &self,
@@ -211,40 +252,30 @@ impl RustConstrainedStencil {
         corr_thres: f32,
         spectral_compression_target: f64,
         sinc_thres: f32,
-    ) -> Self {
-        let mut constraints_new: Vec<Constraint> = Vec::new();
-        for row in constraints.as_array().rows() {
-            let slice = row.as_slice().unwrap();
-            let (x, y, z, u) = (slice[0], slice[1], slice[2], slice[3]);
-            constraints_new.push(Constraint {
-                x: x,
-                y: y,
-                z: z,
-                u: u,
-            });
-        }
-        RustConstrainedStencil {
-            stencil: ConstrainedStencil::new(
-                Stencil::from_params(
-                    L,
-                    gamma,
-                    Lx,
-                    Ly,
-                    Lz,
-                    Nx,
-                    Ny,
-                    Nz,
-                    aperiodic_x,
-                    aperiodic_y,
-                    aperiodic_z,
-                    sinc_thres,
-                    parallel,
-                ),
-                constraints_new,
-                corr_thres,
-                spectral_compression_target,
+    ) -> PyResult<Self> {
+        let constraints_new = parse_wind_constraints(constraints)?;
+        let stencil = ConstrainedStencil::try_new_with_observations(
+            Stencil::from_params(
+                L,
+                gamma,
+                Lx,
+                Ly,
+                Lz,
+                Nx,
+                Ny,
+                Nz,
+                aperiodic_x,
+                aperiodic_y,
+                aperiodic_z,
+                sinc_thres,
+                parallel,
             ),
-        }
+            constraints_new,
+            corr_thres,
+            spectral_compression_target,
+        )
+        .map_err(PyValueError::new_err)?;
+        Ok(RustConstrainedStencil { stencil })
     }
 
     fn turbulence<'py>(
