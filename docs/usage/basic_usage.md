@@ -41,7 +41,14 @@ By default, Mann.rs uses parallelisation. To force serial execution:
 ```bash
 mannrs --serial input.toml
 ```
-The same applies to `parallel=False` in Python. It runs the stencil construction, the spectrum generation and the FFTs serially, but a few steps of constrained turbulence (constraint residuals, the correction and direct observations) still use all cores. Set the environment variable `RAYON_NUM_THREADS=1` to restrict the whole process to one thread.
+In Python, the build and generation flags are independent:
+```python
+stencil = simulation.build(parallel=False)
+wind = stencil.turbulence(ae, seed, parallel=False)
+```
+Use `parallel=False` on `constraint_errors` as well. These flags control Mann.rs
+computation, including constrained matrix assembly and solves; they do not
+control threads used by other libraries in the Python process.
 
 ### **Avoid Overwriting Existing Files**
 **Mann.rs** will overwrite any existing turbulent wind field files. Use the `--skip-existing` option to leave existing results untouched and only generate missing outputs:

@@ -227,6 +227,7 @@ impl Stencil {
 
     fn decompose_stencil(
         &self,
+        execution: Execution,
     ) -> (
         Array3<Complex32>,
         Array3<Complex32>,
@@ -239,66 +240,54 @@ impl Stencil {
         let mut Rvv_f: Array3<Complex32> = Array3::zeros((Nx, Ny, Nz / 2 + 1));
         let mut Rww_f: Array3<Complex32> = Array3::zeros((Nx, Ny, Nz / 2 + 1));
         let mut Ruw_f: Array3<Complex32> = Array3::zeros((Nx, Ny, Nz / 2 + 1));
-        Zip::from(Ruu_f.outer_iter_mut())
+        let slices = Zip::from(Ruu_f.outer_iter_mut())
             .and(Rvv_f.outer_iter_mut())
             .and(Rww_f.outer_iter_mut())
             .and(Ruw_f.outer_iter_mut())
-            .and(self.stencil.outer_iter())
-            .par_for_each(
-                |mut Ruu_f_slice,
-                 mut Rvv_f_slice,
-                 mut Rww_f_slice,
-                 mut Ruw_f_slice,
-                 stencil_slice| {
-                    Zip::from(Ruu_f_slice.outer_iter_mut())
-                        .and(Rvv_f_slice.outer_iter_mut())
-                        .and(Rww_f_slice.outer_iter_mut())
-                        .and(Ruw_f_slice.outer_iter_mut())
-                        .and(stencil_slice.outer_iter())
-                        .par_for_each(
-                            |mut Ruu_f_col,
-                             mut Rvv_f_col,
-                             mut Rww_f_col,
-                             mut Ruw_f_col,
-                             stencil_col| {
-                                Zip::from(Ruu_f_col.outer_iter_mut())
-                                    .and(Rvv_f_col.outer_iter_mut())
-                                    .and(Rww_f_col.outer_iter_mut())
-                                    .and(Ruw_f_col.outer_iter_mut())
-                                    .and(stencil_col.outer_iter())
-                                    .for_each(
-                                        |mut Ruu_comp,
-                                         mut Rvv_comp,
-                                         mut Rww_comp,
-                                         mut Ruw_comp,
-                                         decomp| {
-                                            let _tensor = decomp.dot(&decomp.t());
-                                            Ruu_comp.assign(
-                                                &_tensor
-                                                    .slice(s![0, 0])
-                                                    .mapv(|x| Complex32::new(x, 0.0)),
-                                            );
-                                            Rvv_comp.assign(
-                                                &_tensor
-                                                    .slice(s![1, 1])
-                                                    .mapv(|x| Complex32::new(x, 0.0)),
-                                            );
-                                            Rww_comp.assign(
-                                                &_tensor
-                                                    .slice(s![2, 2])
-                                                    .mapv(|x| Complex32::new(x, 0.0)),
-                                            );
-                                            Ruw_comp.assign(
-                                                &_tensor
-                                                    .slice(s![0, 2])
-                                                    .mapv(|x| Complex32::new(x, 0.0)),
-                                            );
-                                        },
-                                    )
-                            },
-                        )
-                },
-            );
+            .and(self.stencil.outer_iter());
+        let slice = |mut Ruu_f_slice: ArrayViewMut2<'_, Complex32>,
+                     mut Rvv_f_slice: ArrayViewMut2<'_, Complex32>,
+                     mut Rww_f_slice: ArrayViewMut2<'_, Complex32>,
+                     mut Ruw_f_slice: ArrayViewMut2<'_, Complex32>,
+                     stencil_slice: ArrayView4<'_, f32>| {
+            let columns = Zip::from(Ruu_f_slice.outer_iter_mut())
+                .and(Rvv_f_slice.outer_iter_mut())
+                .and(Rww_f_slice.outer_iter_mut())
+                .and(Ruw_f_slice.outer_iter_mut())
+                .and(stencil_slice.outer_iter());
+            let column = |mut Ruu_f_col: ArrayViewMut1<'_, Complex32>,
+                          mut Rvv_f_col: ArrayViewMut1<'_, Complex32>,
+                          mut Rww_f_col: ArrayViewMut1<'_, Complex32>,
+                          mut Ruw_f_col: ArrayViewMut1<'_, Complex32>,
+                          stencil_col: ArrayView3<'_, f32>| {
+                Zip::from(Ruu_f_col.outer_iter_mut())
+                    .and(Rvv_f_col.outer_iter_mut())
+                    .and(Rww_f_col.outer_iter_mut())
+                    .and(Ruw_f_col.outer_iter_mut())
+                    .and(stencil_col.outer_iter())
+                    .for_each(
+                        |mut Ruu_comp, mut Rvv_comp, mut Rww_comp, mut Ruw_comp, decomp| {
+                            let _tensor = decomp.dot(&decomp.t());
+                            Ruu_comp
+                                .assign(&_tensor.slice(s![0, 0]).mapv(|x| Complex32::new(x, 0.0)));
+                            Rvv_comp
+                                .assign(&_tensor.slice(s![1, 1]).mapv(|x| Complex32::new(x, 0.0)));
+                            Rww_comp
+                                .assign(&_tensor.slice(s![2, 2]).mapv(|x| Complex32::new(x, 0.0)));
+                            Ruw_comp
+                                .assign(&_tensor.slice(s![0, 2]).mapv(|x| Complex32::new(x, 0.0)));
+                        },
+                    )
+            };
+            match execution {
+                Execution::Serial => columns.for_each(column),
+                Execution::Parallel => columns.par_for_each(column),
+            }
+        };
+        match execution {
+            Execution::Serial => slices.for_each(slice),
+            Execution::Parallel => slices.par_for_each(slice),
+        }
         (Ruu_f, Rvv_f, Rww_f, Ruw_f)
     }
     /// Returns the normalized spectral component from a stencil of shape `(Nx, Ny,
@@ -324,7 +313,14 @@ impl Stencil {
     /// part of the normalized spectral component for the corresponding correlation
     /// tensor entry.
     pub fn spectral_component_grids(&self) -> (Array3<f32>, Array3<f32>, Array3<f32>, Array3<f32>) {
-        let (mut Ruu_f, mut Rvv_f, mut Rww_f, mut Ruw_f) = self.decompose_stencil();
+        self.spectral_component_grids_with_parallel(true)
+    }
+
+    pub fn spectral_component_grids_with_parallel(
+        &self,
+        parallel: bool,
+    ) -> (Array3<f32>, Array3<f32>, Array3<f32>, Array3<f32>) {
+        let (mut Ruu_f, mut Rvv_f, mut Rww_f, mut Ruw_f) = self.decompose_stencil(parallel.into());
 
         let Ruu: Array3<f32> = irfft3d(&mut Ruu_f);
         let Rvv: Array3<f32> = irfft3d(&mut Rvv_f);
@@ -378,7 +374,14 @@ impl Stencil {
     /// correlation matrix for the U, V and W wind components as well as the cross
     /// correlation between U and W.
     pub fn correlation_grids(&self) -> (Array3<f32>, Array3<f32>, Array3<f32>, Array3<f32>) {
-        let (mut Ruu_f, mut Rvv_f, mut Rww_f, mut Ruw_f) = self.decompose_stencil();
+        self.correlation_grids_with_parallel(true)
+    }
+
+    pub fn correlation_grids_with_parallel(
+        &self,
+        parallel: bool,
+    ) -> (Array3<f32>, Array3<f32>, Array3<f32>, Array3<f32>) {
+        let (mut Ruu_f, mut Rvv_f, mut Rww_f, mut Ruw_f) = self.decompose_stencil(parallel.into());
         let Ruu: Array3<f32> = irfft3d(&mut Ruu_f);
         drop(Ruu_f);
         let Rvv: Array3<f32> = irfft3d(&mut Rvv_f);
@@ -403,8 +406,20 @@ impl Stencil {
         SpectralImpulseResponse,
         SpectralImpulseResponse,
     ) {
+        self.spectral_impulses_with_parallel(true)
+    }
+
+    pub fn spectral_impulses_with_parallel(
+        &self,
+        parallel: bool,
+    ) -> (
+        SpectralImpulseResponse,
+        SpectralImpulseResponse,
+        SpectralImpulseResponse,
+        SpectralImpulseResponse,
+    ) {
         let (kxs, kys, kzs) = self.p.aperiodic_linear_wave_numbers();
-        let (Ruu_f, Rvv_f, Rww_f, Ruw_f) = self.spectral_component_grids();
+        let (Ruu_f, Rvv_f, Rww_f, Ruw_f) = self.spectral_component_grids_with_parallel(parallel);
         let impulse_u = SpectralImpulseResponse::new(Ruu_f, kxs.clone(), kys.clone(), kzs.clone());
         let impulse_v = SpectralImpulseResponse::new(Rvv_f, kxs.clone(), kys.clone(), kzs.clone());
         let impulse_w = SpectralImpulseResponse::new(Rww_f, kxs.clone(), kys.clone(), kzs.clone());

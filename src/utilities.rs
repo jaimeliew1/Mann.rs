@@ -39,9 +39,7 @@ pub fn fftfreq(N: usize, dx: f32) -> Array1<f32> {
     df * concatenate![Axis(0), f1, f2]
 }
 
-/// Whether the stencil, spectrum-generation and 3D real FFT loops run on the
-/// Rayon pool. `Serial` does not make every routine single-threaded: constraint
-/// residuals, correction slabs and direct observations are always parallel.
+/// Whether computation runs on the Rayon pool.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Execution {
     Serial,
@@ -59,6 +57,13 @@ impl From<bool> for Execution {
 }
 
 impl Execution {
+    pub fn faer(self) -> faer::Par {
+        match self {
+            Execution::Serial => faer::Par::Seq,
+            Execution::Parallel => faer::Par::rayon(0),
+        }
+    }
+
     /// 3D real-to-complex FFT: a real `(nx, ny, nz)` field to the half spectrum
     /// `(nx, ny, nz / 2 + 1)` (the half is along the last axis).
     pub fn rfft3d(self, input: &mut Array3<f32>) -> Array3<Complex32> {
@@ -156,10 +161,20 @@ pub fn axis_phase(n: usize, mode: i64, u: f64) -> Complex64 {
 /// imaginary part of the zero and Nyquist z-planes is discarded by the c2r
 /// transform and so by this sum. At grid points this equals the `irfft3d`
 /// output.
+#[cfg(test)]
 pub fn fourier_observation_grid(
     u_f: [&Array3<Complex32>; 3],
     position: [f64; 3],
     direction: [f64; 3],
+) -> f64 {
+    fourier_observation_grid_with_execution(u_f, position, direction, Execution::Parallel)
+}
+
+pub fn fourier_observation_grid_with_execution(
+    u_f: [&Array3<Complex32>; 3],
+    position: [f64; 3],
+    direction: [f64; 3],
+    execution: Execution,
 ) -> f64 {
     let (nx, ny, nzh) = u_f[0].dim();
     let nz = 2 * (nzh - 1);
@@ -183,27 +198,28 @@ pub fn fourier_observation_grid(
         .collect();
     let [d0, d1, d2] = direction;
 
-    let total: Complex64 = (0..nx)
-        .into_par_iter()
-        .map(|ix| {
-            let mut slab = Complex64::new(0.0, 0.0);
-            for iy in 0..ny {
-                let mut row = Complex64::new(0.0, 0.0);
-                for iz in 0..nzh {
-                    let (a, b, c) = (
-                        u_f[0][[ix, iy, iz]],
-                        u_f[1][[ix, iy, iz]],
-                        u_f[2][[ix, iy, iz]],
-                    );
-                    let re = d0 * a.re as f64 + d1 * b.re as f64 + d2 * c.re as f64;
-                    let im = d0 * a.im as f64 + d1 * b.im as f64 + d2 * c.im as f64;
-                    row += Complex64::new(re, im) * fz[iz];
-                }
-                slab += row * fy[iy];
+    let slab = |ix| {
+        let mut slab = Complex64::new(0.0, 0.0);
+        for iy in 0..ny {
+            let mut row = Complex64::new(0.0, 0.0);
+            for iz in 0..nzh {
+                let (a, b, c) = (
+                    u_f[0][[ix, iy, iz]],
+                    u_f[1][[ix, iy, iz]],
+                    u_f[2][[ix, iy, iz]],
+                );
+                let re = d0 * a.re as f64 + d1 * b.re as f64 + d2 * c.re as f64;
+                let im = d0 * a.im as f64 + d1 * b.im as f64 + d2 * c.im as f64;
+                row += Complex64::new(re, im) * fz[iz];
             }
-            slab * fx[ix]
-        })
-        .sum();
+            slab += row * fy[iy];
+        }
+        slab * fx[ix]
+    };
+    let total: Complex64 = match execution {
+        Execution::Serial => (0..nx).map(slab).sum(),
+        Execution::Parallel => (0..nx).into_par_iter().map(slab).sum(),
+    };
     total.re / (nx * ny * nz) as f64
 }
 

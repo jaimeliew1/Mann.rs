@@ -3,7 +3,9 @@ use crate::spectral_impulse::{
     combined_window, kernel_index, threshold_for_compression, RetainedSpectrum, SliceMaxima,
 };
 use crate::unconstrained::Stencil;
-use crate::utilities::{fourier_observation_grid, Execution};
+#[cfg(test)]
+use crate::utilities::fourier_observation_grid;
+use crate::utilities::{fourier_observation_grid_with_execution, Execution};
 
 use ndarray::prelude::*;
 use numpy::{Complex32, Complex64};
@@ -149,6 +151,25 @@ impl ConstrainedStencil {
         spectral_compression_target: f64,
         refinement_iterations: usize,
     ) -> Result<Self, String> {
+        Self::try_new_with_observations_and_parallel(
+            stencil,
+            constraints,
+            corr_thres,
+            spectral_compression_target,
+            refinement_iterations,
+            true,
+        )
+    }
+
+    /// Builds the constraint system with serial or parallel matrix assembly and factorization.
+    pub fn try_new_with_observations_and_parallel(
+        stencil: Stencil,
+        constraints: Vec<WindConstraint>,
+        corr_thres: f32,
+        spectral_compression_target: f64,
+        refinement_iterations: usize,
+        parallel: bool,
+    ) -> Result<Self, String> {
         Self::build(
             stencil,
             constraints,
@@ -156,6 +177,7 @@ impl ConstrainedStencil {
             spectral_compression_target,
             refinement_iterations,
             None,
+            parallel.into(),
         )
     }
 
@@ -168,6 +190,7 @@ impl ConstrainedStencil {
         spectral_compression_target: f64,
         refinement_iterations: usize,
         use_fft: Option<bool>,
+        execution: Execution,
     ) -> Result<Self, String> {
         if constraints.is_empty() {
             return Err("at least one wind constraint is required".to_string());
@@ -194,14 +217,16 @@ impl ConstrainedStencil {
             .iter()
             .map(|o| o.aligned.is_none() || !use_fft)
             .collect();
-        let phases: Vec<Option<Phases>> = observations
-            .par_iter()
-            .zip(&is_direct)
-            .map(|(o, &direct)| direct.then(|| Phases::new(&spectrum, o.grid_position)))
-            .collect();
+        let phase = |(o, &direct): (&Observation, &bool)| {
+            direct.then(|| Phases::new(&spectrum, o.grid_position))
+        };
+        let phases: Vec<Option<Phases>> = match execution {
+            Execution::Serial => observations.iter().zip(&is_direct).map(phase).collect(),
+            Execution::Parallel => observations.par_iter().zip(&is_direct).map(phase).collect(),
+        };
         let (system, sparsity) = {
             let evaluator = PairEvaluator::new(&spectrum, &observations);
-            Factorization::new(&evaluator, corr_thres)?
+            Factorization::new(&evaluator, corr_thres, execution)?
         };
         let indices = |wanted: bool| -> Vec<usize> {
             (0..observations.len())
@@ -230,23 +255,26 @@ impl ConstrainedStencil {
         &self,
         fields: Option<&[Array3<f32>; 3]>,
         spectra: &[Array3<Complex32>; 3],
+        execution: Execution,
     ) -> Vec<f64> {
-        self.observations
-            .par_iter()
-            .map(|o| {
-                let observed = match (o.aligned, fields) {
-                    (Some(g), Some(fields)) => {
-                        (0..3).map(|c| o.direction[c] * fields[c][g] as f64).sum()
-                    }
-                    _ => fourier_observation_grid(
-                        [&spectra[0], &spectra[1], &spectra[2]],
-                        o.grid_position,
-                        o.direction,
-                    ),
-                };
-                o.value - observed
-            })
-            .collect()
+        let observe = |o: &Observation| {
+            let observed = match (o.aligned, fields) {
+                (Some(g), Some(fields)) => {
+                    (0..3).map(|c| o.direction[c] * fields[c][g] as f64).sum()
+                }
+                _ => fourier_observation_grid_with_execution(
+                    [&spectra[0], &spectra[1], &spectra[2]],
+                    o.grid_position,
+                    o.direction,
+                    execution,
+                ),
+            };
+            o.value - observed
+        };
+        match execution {
+            Execution::Serial => self.observations.iter().map(observe).collect(),
+            Execution::Parallel => self.observations.par_iter().map(observe).collect(),
+        }
     }
 
     /// The correction spectrum `C^f(k) sum_i exp(-2 pi i k.x_c,i) n_i s_i` on
@@ -267,26 +295,31 @@ impl ConstrainedStencil {
                     )
                 })
                 .collect();
-            g.outer_iter_mut()
-                .into_par_iter()
-                .enumerate()
-                .for_each(|(ix, mut slab)| {
-                    let data = slab.as_slice_mut().unwrap();
-                    for (phase, amplitude) in &terms {
-                        let px = phase.x[ix].conj();
-                        for iy in 0..ny {
-                            let pxy = px * phase.y[iy].conj();
-                            for iz in 0..nz {
-                                let p = pxy * phase.z[iz].conj();
-                                for c in 0..3 {
-                                    let v = &mut data[((iy * nz) + iz) * 3 + c];
-                                    v.re += (p.re * amplitude[c]) as f32;
-                                    v.im += (p.im * amplitude[c]) as f32;
-                                }
+            let fill = |(ix, mut slab): (usize, ArrayViewMut3<'_, Complex32>)| {
+                let data = slab.as_slice_mut().unwrap();
+                for (phase, amplitude) in &terms {
+                    let px = phase.x[ix].conj();
+                    for iy in 0..ny {
+                        let pxy = px * phase.y[iy].conj();
+                        for iz in 0..nz {
+                            let p = pxy * phase.z[iz].conj();
+                            for c in 0..3 {
+                                let v = &mut data[((iy * nz) + iz) * 3 + c];
+                                v.re += (p.re * amplitude[c]) as f32;
+                                v.im += (p.im * amplitude[c]) as f32;
                             }
                         }
                     }
-                });
+                }
+            };
+            match Execution::from(parallel) {
+                Execution::Serial => g.outer_iter_mut().enumerate().for_each(fill),
+                Execution::Parallel => g
+                    .outer_iter_mut()
+                    .into_par_iter()
+                    .enumerate()
+                    .for_each(fill),
+            }
         }
 
         for c in 0..3 {
@@ -318,21 +351,26 @@ impl ConstrainedStencil {
             .iter()
             .map(|k| k.as_slice().unwrap())
             .collect();
-        g.outer_iter_mut()
-            .into_par_iter()
-            .enumerate()
-            .for_each(|(ix, mut slab)| {
-                let data = slab.as_slice_mut().unwrap();
-                for k in 0..ny * nz {
-                    let base = ix * ny * nz + k;
-                    let v = [data[3 * k], data[3 * k + 1], data[3 * k + 2]];
-                    for a in 0..3 {
-                        data[3 * k + a] = (0..3)
-                            .map(|b| v[b] * kernels[kernel_index(a, b)][base])
-                            .sum();
-                    }
+        let apply = |(ix, mut slab): (usize, ArrayViewMut3<'_, Complex32>)| {
+            let data = slab.as_slice_mut().unwrap();
+            for k in 0..ny * nz {
+                let base = ix * ny * nz + k;
+                let v = [data[3 * k], data[3 * k + 1], data[3 * k + 2]];
+                for a in 0..3 {
+                    data[3 * k + a] = (0..3)
+                        .map(|b| v[b] * kernels[kernel_index(a, b)][base])
+                        .sum();
                 }
-            });
+            }
+        };
+        match Execution::from(parallel) {
+            Execution::Serial => g.outer_iter_mut().enumerate().for_each(apply),
+            Execution::Parallel => g
+                .outer_iter_mut()
+                .into_par_iter()
+                .enumerate()
+                .for_each(apply),
+        }
         g
     }
 
@@ -356,31 +394,31 @@ impl ConstrainedStencil {
         let (nx, ny, nz) = self.spectrum.dim();
         let data = correction.as_slice().unwrap();
         let n_ext = self.spectrum.shape.iter().product::<usize>() as f64;
-        let direct: Vec<(usize, f64)> = self
-            .direct
-            .par_iter()
-            .map(|&j| {
-                let (o, phase) = (&self.observations[j], self.phases[j].as_ref().unwrap());
-                let pz: Vec<Complex64> = (0..nz)
-                    .map(|k| phase.z[k] * self.spectrum.z_weight(k))
-                    .collect();
-                let mut total = Complex64::new(0.0, 0.0);
-                for ix in 0..nx {
-                    for iy in 0..ny {
-                        let mut row = Complex64::new(0.0, 0.0);
-                        let base = (ix * ny + iy) * nz * 3;
-                        for (iz, p) in pz.iter().enumerate() {
-                            let v = &data[base + 3 * iz..base + 3 * iz + 3];
-                            let re: f64 = (0..3).map(|c| o.direction[c] * v[c].re as f64).sum();
-                            let im: f64 = (0..3).map(|c| o.direction[c] * v[c].im as f64).sum();
-                            row += p * Complex64::new(re, im);
-                        }
-                        total += row * phase.x[ix] * phase.y[iy];
+        let observe_direct = |&j: &usize| {
+            let (o, phase) = (&self.observations[j], self.phases[j].as_ref().unwrap());
+            let pz: Vec<Complex64> = (0..nz)
+                .map(|k| phase.z[k] * self.spectrum.z_weight(k))
+                .collect();
+            let mut total = Complex64::new(0.0, 0.0);
+            for ix in 0..nx {
+                for iy in 0..ny {
+                    let mut row = Complex64::new(0.0, 0.0);
+                    let base = (ix * ny + iy) * nz * 3;
+                    for (iz, p) in pz.iter().enumerate() {
+                        let v = &data[base + 3 * iz..base + 3 * iz + 3];
+                        let re: f64 = (0..3).map(|c| o.direction[c] * v[c].re as f64).sum();
+                        let im: f64 = (0..3).map(|c| o.direction[c] * v[c].im as f64).sum();
+                        row += p * Complex64::new(re, im);
                     }
+                    total += row * phase.x[ix] * phase.y[iy];
                 }
-                (j, total.re / n_ext)
-            })
-            .collect();
+            }
+            (j, total.re / n_ext)
+        };
+        let direct: Vec<(usize, f64)> = match Execution::from(parallel) {
+            Execution::Serial => self.direct.iter().map(observe_direct).collect(),
+            Execution::Parallel => self.direct.par_iter().map(observe_direct).collect(),
+        };
         for (j, value) in direct {
             observed[j] = value;
         }
@@ -398,7 +436,7 @@ impl ConstrainedStencil {
         parallel: bool,
         report: bool,
     ) -> (Array4<Complex32>, Option<Vec<f64>>) {
-        let mut weights = self.system.solve(residual);
+        let mut weights = self.system.solve(residual, parallel.into());
         let mut correction = self.correction(&weights, parallel);
         let steps = if self.observations.iter().any(|o| o.aligned.is_none()) {
             self.refinement_iterations
@@ -426,7 +464,7 @@ impl ConstrainedStencil {
                 errors = Some(error);
                 break;
             }
-            let delta = self.system.solve(&error);
+            let delta = self.system.solve(&error, parallel.into());
             weights = weights.iter().zip(&delta).map(|(w, d)| w + d).collect();
             let next = self.correction(&weights, parallel);
             previous = Some((std::mem::replace(&mut correction, next), error, norm));
@@ -453,7 +491,7 @@ impl ConstrainedStencil {
         let fields: Option<[Array3<f32>; 3]> =
             has_aligned.then(|| std::array::from_fn(|c| inverse(&mut spectra[c])));
 
-        let residual = self.residual(fields.as_ref(), &spectra);
+        let residual = self.residual(fields.as_ref(), &spectra, parallel.into());
         let (correction, errors) = self.solve(&residual, parallel, report);
 
         let [u, v, w]: [Array3<f32>; 3] = std::array::from_fn(|c| {
@@ -563,7 +601,7 @@ mod tests {
         let (u, v, w) = cs.stencil.partial_turbulate(ae, seed, false);
         let mut spectra = [u, v, w];
         let fields: [Array3<f32>; 3] = std::array::from_fn(|c| irfft3d(&mut spectra[c]));
-        let residual = cs.residual(Some(&fields), &spectra);
+        let residual = cs.residual(Some(&fields), &spectra, Execution::Serial);
         let (correction, _) = cs.solve(&residual, false, false);
         let corrected: [Array3<Complex32>; 3] = std::array::from_fn(|c| {
             &spectra[c] + &cs.spectrum.embed(&correction.index_axis(Axis(3), c))
@@ -687,6 +725,45 @@ mod tests {
     }
 
     #[test]
+    fn constrained_serial_and_parallel_build_and_generation_agree() {
+        for threshold in [0.0, 0.2] {
+            for use_fft in [false, true] {
+                let build = |execution| {
+                    ConstrainedStencil::build(
+                        stencil(false),
+                        mixed_constraints(),
+                        threshold,
+                        0.0,
+                        3,
+                        Some(use_fft),
+                        execution,
+                    )
+                    .unwrap()
+                };
+                let serial = build(Execution::Serial);
+                let parallel = build(Execution::Parallel);
+                if threshold > 0.0 {
+                    assert!(serial.sparsity > 0.0);
+                }
+                let (serial_fields, serial_errors) = serial.generate(0.5, 3, false, true);
+                let (parallel_fields, parallel_errors) = parallel.generate(0.5, 3, true, true);
+                for (a, b) in [
+                    (&serial_fields.0, &parallel_fields.0),
+                    (&serial_fields.1, &parallel_fields.1),
+                    (&serial_fields.2, &parallel_fields.2),
+                ] {
+                    for (&x, &y) in a.iter().zip(b) {
+                        assert!((x - y).abs() < 1e-4, "{} vs {}", x, y);
+                    }
+                }
+                for (a, b) in serial_errors.unwrap().iter().zip(parallel_errors.unwrap()) {
+                    assert!((a - b).abs() < 1e-4, "{} vs {}", a, b);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn matrix_entries_match_applied_correction() {
         // A_ij is the observation at constraint i of the correction of
         // constraint j: exact between grid nodes, interpolated otherwise.
@@ -698,6 +775,7 @@ mod tests {
                 target,
                 0,
                 None,
+                Execution::Serial,
             )
             .unwrap();
             let evaluator = PairEvaluator::new(&cs.spectrum, &cs.observations);
@@ -741,6 +819,7 @@ mod tests {
                 0.4,
                 0,
                 Some(use_fft),
+                Execution::Serial,
             )
             .unwrap();
             assert_eq!(cs.fft.is_empty(), !use_fft);
@@ -808,6 +887,7 @@ mod tests {
                 0.3,
                 0,
                 Some(use_fft),
+                Execution::Serial,
             )
             .unwrap()
         };
