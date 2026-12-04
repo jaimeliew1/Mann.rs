@@ -542,6 +542,39 @@ def test_default_solve_is_exact_for_many_grid_constraints():
         assert np.abs(component).max() < 10 * max(component.std(), 1.0)
 
 
+def test_off_grid_los_scan_is_met_by_the_fourier_observation():
+    """Lidar gates between grid nodes are evaluated with the Fourier series of
+    the field (not a trilinear sample), with the default settings."""
+    spacing = (params["Lx"] / params["Nx"], params["Ly"] / params["Ny"], params["Lz"] / params["Nz"])
+    lidar = np.array([100.0, 100.0, 100.0])
+    gates = [
+        (azimuth, elevation, distance, value)
+        for azimuth, elevation, value in [(10, 5, 1.2), (60, 12, -0.8), (130, 8, 0.4)]
+        for distance, elevation in [(30, elevation), (70, elevation + 10)]
+    ]
+    constraints, beams = [], []
+    for azimuth, elevation, distance, value in gates:
+        beam = np.array(Constraint.los_direction(azimuth, elevation))
+        x, y, z = lidar + distance * beam
+        constraints.append(Constraint.los(x, y, z, azimuth, elevation, value))
+        beams.append(beam)
+
+    stencil = (
+        Stencil(**params, aperiodic_y=False, aperiodic_z=False)
+        .constrain(constraints)
+        .build()
+    )
+    wind = stencil.turbulence(ae, seed)
+    fields = (wind.U, wind.V, wind.W)
+    for constraint, beam, (*_, value) in zip(constraints, beams, gates):
+        point = (constraint.x, constraint.y, constraint.z)
+        observed = sum(
+            n * fourier_evaluate(field, spacing, point) for n, field in zip(beam, fields)
+        )
+        assert observed == pytest.approx(value, abs=2e-3)
+    assert np.abs(stencil.constraint_errors(ae, seed)).max() < 2e-3
+
+
 def test_refinement_reduces_errors_of_constraints_between_grid_nodes():
     lengths = {"L": 30.0, "gamma": 3.9, "Lx": 1000, "Ly": 1000, "Lz": 1000}
     shape = {"Nx": 128, "Ny": 64, "Nz": 64}

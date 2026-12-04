@@ -314,6 +314,19 @@ class Constraint(BaseModel, extra="allow"):
             kwargs = dict(zip(("x", "y", "z", "u"), args))
         super().__init__(**kwargs)
 
+    @staticmethod
+    def los_direction(azimuth_deg: float, elevation_deg: float) -> Vector3:
+        """
+        Unit vector of a beam pointing outward from the lidar. The azimuth is
+        measured from +x toward +y and the elevation above the horizontal.
+        """
+        azimuth, elevation = radians(azimuth_deg), radians(elevation_deg)
+        return (
+            cos(elevation) * cos(azimuth),
+            cos(elevation) * sin(azimuth),
+            sin(elevation),
+        )
+
     @classmethod
     def los(
         cls,
@@ -325,19 +338,14 @@ class Constraint(BaseModel, extra="allow"):
         value: float,
     ) -> Constraint:
         """
-        Line-of-sight projection of a beam pointing outward from the lidar.
+        Line-of-sight projection of a beam pointing outward from the lidar (see
+        `los_direction`).
 
-        The azimuth is measured from +x toward +y and the elevation above the
-        horizontal. `value` is the velocity along the beam with the mean wind
-        already subtracted. There is no sign argument: a radial velocity that is
+        `value` is the velocity along the beam with the mean wind already
+        subtracted. There is no sign argument: a radial velocity that is
         positive toward the instrument must be negated before it is passed.
         """
-        azimuth, elevation = radians(azimuth_deg), radians(elevation_deg)
-        direction = (
-            cos(elevation) * cos(azimuth),
-            cos(elevation) * sin(azimuth),
-            sin(elevation),
-        )
+        direction = cls.los_direction(azimuth_deg, elevation_deg)
         return cls(x=x, y=y, z=z, direction=direction, value=value)
 
     @property

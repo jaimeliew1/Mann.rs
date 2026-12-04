@@ -73,3 +73,5 @@ docs/_build/
 
 # Pyenv
 .python-version
+# Output of the examples
+examples/output.npz

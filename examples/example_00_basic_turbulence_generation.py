@@ -1,5 +1,11 @@
-from mannrs import Stencil
+"""
+Minimal example: build a stencil, generate one turbulence box and save it.
 
+Run:
+    python examples/example_00_basic_turbulence_generation.py
+"""
+
+from mannrs import Stencil
 
 mann_params = {
     "L": 30.0,  # Length scale

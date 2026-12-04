@@ -1,6 +1,9 @@
 """
-Generates a synthetic turbulence field and compares its computed power spectra
-against theoretical Mann spectra.
+Compares the spectra of generated turbulence boxes with the theoretical Mann
+spectra (solid: average of 20 boxes, dashed: theory).
+
+Run:
+    python examples/example_03_box_spectra.py
 """
 
 import numpy as np
