@@ -1,3 +1,7 @@
+import os
+import subprocess
+import sys
+
 from mannrs import Constraint, Stencil
 from click.testing import CliRunner
 from mannrs.CLI import CLI  
@@ -666,6 +670,52 @@ def test_parallel_vs_serial_constrained(constrained_stencil):
     assert np.allclose(wf_serial.U, wf_parallel.U, rtol=1e-5, atol=1e-6)
     assert np.allclose(wf_serial.V, wf_parallel.V, rtol=1e-5, atol=1e-6)
     assert np.allclose(wf_serial.W, wf_parallel.W, rtol=1e-5, atol=1e-6)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="requires Linux thread counts")
+def test_serial_execution_does_not_start_rayon_workers():
+    code = """
+from pathlib import Path
+import numpy as np
+from mannrs import Constraint, Stencil
+
+def threads():
+    return len(list(Path("/proc/self/task").iterdir()))
+
+params = dict(L=2.0, gamma=1.0, Lx=8, Ly=8, Lz=8, Nx=8, Ny=8, Nz=8,
+              aperiodic_x=False, aperiodic_y=False, aperiodic_z=False)
+constraints = [Constraint(x=x, y=y, z=1, u=0.1) for x in range(3) for y in range(4)]
+constraints.append(Constraint(x=2.3, y=2.4, z=2.5, v=0.2))
+initial = threads()
+base = Stencil(**params).build(parallel=False)
+components = base.stencil.spectral_component_grids()
+correlations = base.stencil.correlation_grids()
+impulses = base.stencil.spectral_impulses()
+rows = np.array([[1.2, 1.4, 1.5, 0.1]], dtype=np.float32)
+direct = base.stencil.constrain(rows, 0.0, 0.0, 1)
+direct.turbulence(0.5, 3, False)
+for threshold in (0.0, 0.2):
+    stencil = (Stencil(**params)
+               .constrain(constraints, corr_thres=threshold, spectral_compression_target=0.0)
+               .build(parallel=False))
+    stencil.turbulence(0.5, 3, parallel=False)
+    stencil.constraint_errors(0.5, 3, parallel=False)
+assert threads() == initial, (initial, threads())
+parallel = Stencil(**params).build(parallel=True)
+assert threads() > initial, (initial, threads())
+for before, after in zip(components, parallel.stencil.spectral_component_grids()):
+    np.testing.assert_allclose(before, after)
+for before, after in zip(correlations, parallel.stencil.correlation_grids()):
+    np.testing.assert_allclose(before, after)
+for before, after in zip(impulses, parallel.stencil.spectral_impulses()):
+    np.testing.assert_allclose(before, after)
+"""
+    env = os.environ.copy()
+    env.update(RAYON_NUM_THREADS="4", OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1")
+    result = subprocess.run(
+        [sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=30
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_parallel_stencil_build():

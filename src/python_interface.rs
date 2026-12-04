@@ -34,6 +34,7 @@ fn parse_wind_constraints(constraints: PyReadonlyArray2<'_, f32>) -> PyResult<Ve
 #[pyclass]
 struct RustStencil {
     stencil: Stencil,
+    parallel: bool,
 }
 
 #[pyclass]
@@ -76,6 +77,7 @@ impl RustStencil {
                 parallel,
             )
             .map_err(PyValueError::new_err)?,
+            parallel,
         })
     }
     fn constrain<'py>(
@@ -87,12 +89,13 @@ impl RustStencil {
         refinement_iterations: usize,
     ) -> PyResult<RustConstrainedStencil> {
         let constraints_new = parse_wind_constraints(constraints)?;
-        let stencil = ConstrainedStencil::try_new_with_observations(
+        let stencil = ConstrainedStencil::try_new_with_observations_and_parallel(
             self.stencil.clone(),
             constraints_new,
             corr_thres,
             spectral_compression_target,
             refinement_iterations,
+            self.parallel,
         )
         .map_err(PyValueError::new_err)?;
         Ok(RustConstrainedStencil { stencil })
@@ -152,7 +155,9 @@ impl RustStencil {
         Bound<'py, PyArray3<f32>>,
         Bound<'py, PyArray3<f32>>,
     ) {
-        let (Ruu_f, Rvv_f, Rww_f, Ruw_f) = &self.stencil.spectral_component_grids();
+        let (Ruu_f, Rvv_f, Rww_f, Ruw_f) = &self
+            .stencil
+            .spectral_component_grids_with_parallel(self.parallel);
 
         (
             Ruu_f.to_pyarray(py),
@@ -171,7 +176,7 @@ impl RustStencil {
         Bound<'py, PyArray3<f32>>,
         Bound<'py, PyArray3<f32>>,
     ) {
-        let (Ruu, Rvv, Rww, Ruw) = &self.stencil.correlation_grids();
+        let (Ruu, Rvv, Rww, Ruw) = &self.stencil.correlation_grids_with_parallel(self.parallel);
 
         (
             Ruu.to_pyarray(py),
@@ -192,7 +197,8 @@ impl RustStencil {
         Bound<'py, PyArray3<numpy::Complex32>>,
         Bound<'py, PyArray3<numpy::Complex32>>,
     ) {
-        let (imp_uu, imp_vv, imp_ww, imp_uw) = &self.stencil.spectral_impulses();
+        let (imp_uu, imp_vv, imp_ww, imp_uw) =
+            &self.stencil.spectral_impulses_with_parallel(self.parallel);
 
         (
             imp_uu.kx.to_pyarray(py),
@@ -246,12 +252,13 @@ impl RustConstrainedStencil {
             parallel,
         )
         .and_then(|stencil| {
-            ConstrainedStencil::try_new_with_observations(
+            ConstrainedStencil::try_new_with_observations_and_parallel(
                 stencil,
                 constraints_new,
                 corr_thres,
                 spectral_compression_target,
                 refinement_iterations,
+                parallel,
             )
         })
         .map_err(PyValueError::new_err)?;

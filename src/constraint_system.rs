@@ -7,10 +7,9 @@
 use faer::dyn_stack::{MemBuffer, MemStack};
 use faer::linalg::cholesky::llt::factor::{cholesky_in_place, cholesky_in_place_scratch, LltError};
 use faer::linalg::cholesky::llt::solve::solve_in_place_with_conj;
-use faer::prelude::*;
-use faer::sparse::linalg::solvers::Lu;
+use faer::sparse::linalg::lu::{factorize_symbolic_lu, LuRef, NumericLu, SymbolicLu};
 use faer::sparse::{SparseColMat, Triplet};
-use faer::{Conj, MatMut, MatRef, Par};
+use faer::{Conj, MatMut, MatRef};
 use ndarray::prelude::*;
 use numpy::{Complex32, Complex64};
 use rayon::prelude::*;
@@ -18,7 +17,7 @@ use rayon::prelude::*;
 use crate::constrained::WindConstraint;
 use crate::spectral_impulse::{kernel_index, Mode, RetainedSpectrum};
 use crate::unconstrained::StencilParams;
-use crate::utilities::{axis_phase, irfft3d};
+use crate::utilities::{axis_phase, irfft3d, Execution};
 
 /// Positions within this many grid spacings of a grid node are snapped to it.
 const ALIGNMENT_TOLERANCE: f64 = 1e-4;
@@ -205,27 +204,38 @@ const SINGULAR_PIVOT: f64 = 1e-12;
 /// Factorization of `A`: dense Cholesky for the exact system, sparse LU when
 /// small entries were dropped.
 pub enum Factorization {
-    Dense { factor: Vec<f64>, n: usize },
-    Sparse(Lu<usize, f64>),
+    Dense {
+        factor: Vec<f64>,
+        n: usize,
+    },
+    Sparse {
+        symbolic: SymbolicLu<usize>,
+        numeric: NumericLu<usize, f64>,
+    },
 }
 
 impl Factorization {
     /// Assembles and factorizes `A`. Entries with `|A_ij| <= threshold` are
     /// dropped (the diagonal is kept); a zero threshold keeps the exact dense
     /// matrix. Returns the fraction of dropped entries.
-    pub fn new(evaluator: &PairEvaluator, threshold: f32) -> Result<(Self, f64), String> {
+    pub fn new(
+        evaluator: &PairEvaluator,
+        threshold: f32,
+        execution: Execution,
+    ) -> Result<(Self, f64), String> {
         let n = evaluator.observations.len();
         if threshold <= 0.0 {
             let mut factor = vec![0.0; n * n];
             // The upper triangle of the row-major matrix is the lower
             // triangle of the same symmetric matrix in column-major order.
-            factor
-                .par_chunks_mut(n)
-                .enumerate()
-                .for_each(|(i, row)| evaluator.fill_row(i, &mut row[i..]));
+            let fill = |(i, row): (usize, &mut [f64])| evaluator.fill_row(i, &mut row[i..]);
+            match execution {
+                Execution::Serial => factor.chunks_mut(n).enumerate().for_each(fill),
+                Execution::Parallel => factor.par_chunks_mut(n).enumerate().for_each(fill),
+            }
 
             let diagonal: Vec<f64> = (0..n).map(|i| factor[i * n + i]).collect();
-            let par = Par::rayon(0);
+            let par = execution.faer();
             let mut buffer =
                 MemBuffer::new(cholesky_in_place_scratch::<f64>(n, par, Default::default()));
             let result = cholesky_in_place(
@@ -255,34 +265,40 @@ impl Factorization {
             return Ok((Factorization::Dense { factor, n }, 0.0));
         }
 
-        let triplets: Vec<Triplet<usize, usize, f64>> = (0..n)
-            .into_par_iter()
-            .flat_map_iter(|i| {
-                let mut row = vec![0.0; n - i];
-                evaluator.fill_row(i, &mut row);
-                let mut kept = Vec::new();
-                for (offset, value) in row.into_iter().enumerate() {
-                    let j = i + offset;
-                    if j == i || value.abs() > threshold as f64 {
-                        kept.push(Triplet::new(i, j, value));
-                        if j != i {
-                            kept.push(Triplet::new(j, i, value));
-                        }
+        let row_triplets = |i| {
+            let mut row = vec![0.0; n - i];
+            evaluator.fill_row(i, &mut row);
+            let mut kept = Vec::new();
+            for (offset, value) in row.into_iter().enumerate() {
+                let j = i + offset;
+                if j == i || value.abs() > threshold as f64 {
+                    kept.push(Triplet::new(i, j, value));
+                    if j != i {
+                        kept.push(Triplet::new(j, i, value));
                     }
                 }
-                kept
-            })
-            .collect();
+            }
+            kept
+        };
+        let triplets: Vec<Triplet<usize, usize, f64>> = match execution {
+            Execution::Serial => (0..n).flat_map(row_triplets).collect(),
+            Execution::Parallel => (0..n).into_par_iter().flat_map_iter(row_triplets).collect(),
+        };
         let sparsity = 1.0 - triplets.len() as f64 / (n as f64).powi(2);
         let matrix = SparseColMat::<usize, f64>::try_new_from_triplets(n, n, &triplets)
             .map_err(|_| "could not assemble the sparse constraint matrix".to_string())?;
-        let lu = matrix.sp_lu().map_err(|_| {
-            "the thresholded constraint covariance matrix is singular; lower corr_thres".to_string()
-        })?;
-        Ok((Factorization::Sparse(lu), sparsity))
+        let symbolic = factorize_symbolic_lu(matrix.as_ref().symbolic(), Default::default())
+            .map_err(|e| format!("could not analyze the sparse constraint matrix: {e}"))?;
+        let mut numeric = NumericLu::new();
+        let par = execution.faer();
+        let mut buffer =
+            MemBuffer::new(symbolic.factorize_numeric_lu_scratch::<f64>(par, Default::default()));
+        symbolic.factorize_numeric_lu(&mut numeric, matrix.as_ref(), par, MemStack::new(&mut buffer), Default::default())
+            .map_err(|e| format!("could not factorize the thresholded constraint covariance matrix (try lowering corr_thres): {e}"))?;
+        Ok((Factorization::Sparse { symbolic, numeric }, sparsity))
     }
 
-    pub fn solve(&self, rhs: &[f64]) -> Vec<f64> {
+    pub fn solve(&self, rhs: &[f64], execution: Execution) -> Vec<f64> {
         match self {
             Factorization::Dense { factor, n } => {
                 let mut solution = rhs.to_vec();
@@ -290,14 +306,24 @@ impl Factorization {
                     MatRef::from_column_major_slice(factor, *n, *n),
                     Conj::No,
                     MatMut::from_column_major_slice_mut(&mut solution, *n, 1),
-                    Par::rayon(0),
+                    execution.faer(),
                     MemStack::new(&mut []),
                 );
                 solution
             }
-            Factorization::Sparse(lu) => {
-                let b = faer::col::Col::from_fn(rhs.len(), |i| rhs[i]);
-                lu.solve(&b).iter().copied().collect()
+            Factorization::Sparse { symbolic, numeric } => {
+                let mut solution = rhs.to_vec();
+                let par = execution.faer();
+                let mut buffer = MemBuffer::new(symbolic.solve_in_place_scratch::<f64>(1, par));
+                // Numeric factors were produced from this symbolic factorization.
+                let lu = unsafe { LuRef::new_unchecked(symbolic, numeric) };
+                lu.solve_in_place_with_conj(
+                    Conj::No,
+                    MatMut::from_column_major_slice_mut(&mut solution, rhs.len(), 1),
+                    par,
+                    MemStack::new(&mut buffer),
+                );
+                solution
             }
         }
     }
