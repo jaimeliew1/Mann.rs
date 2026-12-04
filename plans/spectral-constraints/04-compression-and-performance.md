@@ -68,10 +68,16 @@ compression end indices (`spectral_impulse::tests`), the lossless zero target,
 that the reported compression equals the stored support, and that grid
 constraints still hold at 80-90% compression
 (`constrained::tests::reported_compression_matches_the_stored_support`,
-`compressed_system_still_meets_grid_constraints`). The target applies to the UU
-kernel only; the six kernels share the union window, so the achieved ratio is
-at most the target (0.8 gave 0.53 on a smooth stencil, 0 for a broad spectrum).
-The `docs/usage/stencil.md` text and the `ConstraintSpec` docstring say so.
+`compressed_system_still_meets_grid_constraints`). The target applies to the
+combined window of the six kernels (the union of their supports, each kernel
+kept down to the same fraction of its own peak). The threshold is found by
+bisection on slice maxima (`spectral_impulse::SliceMaxima`), so it costs one pass
+per kernel and no complex copies. The achieved ratio is the smallest one at or
+above the target that the discrete support sizes allow (0.508 for 0.5 and 0.801
+for 0.8 on the benchmark box). An earlier version applied the target to UU only
+and reached 0.336 for 0.8. Because the target is now honored, dense constraint
+sets need a lower one: the Mona Lisa example (4 096 constraints on a plane) is
+singular at 0.7 and uses 0.5.
 
 Details: only the six unique kernels are stored, the compression
 end indices are exclusive (a qualifying last mode is no longer dropped), and no
@@ -79,8 +85,11 @@ per-constraint spatial or full-size temporary fields are built. Per
 realization the correction is one FFT for constraints on grid nodes.
 
 Measured on a 96-core machine, release build, box `128x64x64`
-(`Lx = Ly = Lz = 1000 m`, `L = 30 m`, `gamma = 3.9`), `spectral_compression_target = 0.8`
-(achieved 0.336), U-only constraints, parallel. "Baseline" is the previous
+(`Lx = Ly = Lz = 1000 m`, `L = 30 m`, `gamma = 3.9`), U-only constraints, parallel. The table
+was measured with the UU-only window (`spectral_compression_target = 0.8`, achieved 0.336); rerunning 1 000
+and 5 000 grid-node constraints and 400 off-grid ones with the combined window
+(achieved 0.801) gave the same build and field times and constraint errors
+(1 000 grid nodes: 1.2 s build, 0.18 s per field, 2e-6 m/s). "Baseline" is the previous
 commit with its default `corr_thres = 1e-4`.
 
 | constraints | position | build [s] | field [s] | peak RSS [MB] | max constraint error [m/s] |

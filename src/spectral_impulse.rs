@@ -97,101 +97,82 @@ impl SpectralImpulseResponse {
             kz: kzs,
         }
     }
+}
 
-    pub fn get_thres_from_compression_ratio(&self, cr_target: f64) -> f32 {
-        if cr_target == 0.0 {
-            return 0.0;
+/// Largest magnitude of a kernel in each slice along x, y and z (in the rolled
+/// order of `SpectralImpulseResponse`, which has zero frequency in the middle)
+/// and overall. This is all that selects the retained window.
+pub struct SliceMaxima {
+    x: Array1<f32>,
+    y: Array1<f32>,
+    z: Array1<f32>,
+    peak: f32,
+}
+
+impl SliceMaxima {
+    /// Maxima of an fft-ordered `(Nx, Ny, Nz/2 + 1)` real kernel.
+    pub fn of_spectrum(spectrum: &Array3<f32>) -> Self {
+        let (nx, ny, nz) = spectrum.dim();
+        let (mut x, mut y, mut z) = (Array1::zeros(nx), Array1::zeros(ny), Array1::zeros(nz));
+        for ((i, j, k), &value) in spectrum.indexed_iter() {
+            let magnitude = value.abs();
+            x[i] = f32::max(x[i], magnitude);
+            y[j] = f32::max(y[j], magnitude);
+            z[k] = f32::max(z[k], magnitude);
         }
-        let f = |thres: f32| {
-            self.get_compression_indices(thres)
-                .total_compression_ratio()
-                - cr_target
+        let peak = x.iter().cloned().fold(0.0, f32::max);
+        SliceMaxima {
+            x: roll_1d_array(&x, &((nx / 2) as isize)),
+            y: roll_1d_array(&y, &((ny / 2) as isize)),
+            z,
+            peak,
+        }
+    }
+
+    /// The window of slices whose maximum is at least `threshold` times the peak.
+    /// A last qualifying slice is included (the end indices are exclusive).
+    pub fn compression_indices(&self, threshold: f32) -> CompressionIndices {
+        let limit = threshold * self.peak;
+        let span = |maxima: &Array1<f32>| {
+            let first = maxima.iter().position(|&m| m >= limit).unwrap_or(0);
+            let end = maxima
+                .iter()
+                .rposition(|&m| m >= limit)
+                .map_or(maxima.len(), |last| last + 1);
+            (first, end)
         };
-        bisect_positive(0.0, 1.0, f).unwrap()
-    }
-    pub fn get_compression_indices(&self, impulse_thres: f32) -> CompressionIndices {
-        let (Nx_exp, Ny_exp, Nz_exp): (usize, usize, usize) =
-            (self.kx.len(), self.ky.len(), self.kz.len());
-
-        if impulse_thres == 0.0 {
-            return CompressionIndices {
-                Nx_exp: Nx_exp,
-                Ny_exp: Ny_exp,
-                Nz_exp: Nz_exp,
-                ixmin: 0,
-                ixmax: Nx_exp,
-                iymin: 0,
-                iymax: Ny_exp,
-                izmax: Nz_exp,
-            };
-        }
-        let impulse_max: f32 = self
-            .impulse
-            .iter()
-            .map(|value| value.norm())
-            .fold(0.0, f32::max);
-
-        let ixmin: usize = self
-            .impulse
-            .axis_iter(Axis(0))
-            .position(|x| {
-                x.map(|v| v.norm())
-                    .fold(f32::NEG_INFINITY, |acc, v| acc.max(*v))
-                    >= impulse_thres * impulse_max
-            })
-            .unwrap_or(0);
-
-        let ixmax: usize = self
-            .impulse
-            .axis_iter(Axis(0))
-            .rposition(|x| {
-                x.map(|v| v.norm())
-                    .fold(f32::NEG_INFINITY, |acc, v| acc.max(*v))
-                    >= impulse_thres * impulse_max
-            })
-            .map_or(Nx_exp, |last| last + 1);
-
-        let iymin: usize = self
-            .impulse
-            .axis_iter(Axis(1))
-            .position(|x| {
-                x.map(|v| v.norm())
-                    .fold(f32::NEG_INFINITY, |acc, v| acc.max(*v))
-                    >= impulse_thres * impulse_max
-            })
-            .unwrap_or(0);
-
-        let iymax: usize = self
-            .impulse
-            .axis_iter(Axis(1))
-            .rposition(|x| {
-                x.map(|v| v.norm())
-                    .fold(f32::NEG_INFINITY, |acc, v| acc.max(*v))
-                    >= impulse_thres * impulse_max
-            })
-            .map_or(Ny_exp, |last| last + 1);
-
-        let izmax: usize = self
-            .impulse
-            .axis_iter(Axis(2))
-            .rposition(|x| {
-                x.map(|v| v.norm())
-                    .fold(f32::NEG_INFINITY, |acc, v| acc.max(*v))
-                    >= impulse_thres * impulse_max
-            })
-            .map_or(Nz_exp, |last| last + 1);
-
+        let (ixmin, ixmax) = span(&self.x);
+        let (iymin, iymax) = span(&self.y);
         CompressionIndices {
-            Nx_exp: Nx_exp,
-            Ny_exp: Ny_exp,
-            Nz_exp: Nz_exp,
-            ixmin: ixmin,
-            ixmax: ixmax,
-            iymin: iymin,
-            iymax: iymax,
-            izmax: izmax,
+            Nx_exp: self.x.len(),
+            Ny_exp: self.y.len(),
+            Nz_exp: self.z.len(),
+            ixmin,
+            ixmax,
+            iymin,
+            iymax,
+            izmax: span(&self.z).1,
         }
     }
+}
+
+/// The window that retains every kernel down to the same relative `threshold`.
+pub fn combined_window(kernels: &[SliceMaxima], threshold: f32) -> CompressionIndices {
+    CompressionIndices::combine_all(kernels.iter().map(|k| k.compression_indices(threshold)))
+        .expect("at least one kernel is required")
+}
+
+/// Finds the relative threshold whose combined window discards the fraction
+/// `target` of the spectrum. The support sizes are discrete, so the achieved
+/// fraction is the smallest one at or above the target.
+pub fn threshold_for_compression(kernels: &[SliceMaxima], target: f64) -> Result<f32, String> {
+    if target == 0.0 {
+        return Ok(0.0);
+    }
+    bisect_positive(0.0, 1.0, |threshold| {
+        combined_window(kernels, threshold).total_compression_ratio() - target
+    })
+    .map_err(|_| format!("a compression target of {} cannot be reached", target))
 }
 
 /// Signed mode number and fft-order index of one retained mode along an axis.
@@ -288,23 +269,20 @@ impl RetainedSpectrum {
 mod tests {
     use super::*;
 
-    fn response(shape: (usize, usize, usize), nonzero: &[[usize; 3]]) -> SpectralImpulseResponse {
-        let mut impulse = Array3::zeros(shape);
+    /// A kernel with unit entries at the given fft-ordered `(x, y, z)` indices.
+    fn maxima(shape: (usize, usize, usize), nonzero: &[[usize; 3]]) -> SliceMaxima {
+        let mut spectrum = Array3::zeros(shape);
         for &[i, j, k] in nonzero {
-            impulse[[i, j, k]] = Complex32::new(1.0, 0.0);
+            spectrum[[i, j, k]] = 1.0;
         }
-        SpectralImpulseResponse {
-            impulse,
-            kx: Array1::zeros(shape.0),
-            ky: Array1::zeros(shape.1),
-            kz: Array1::zeros(shape.2),
-        }
+        SliceMaxima::of_spectrum(&spectrum)
     }
 
     #[test]
     fn compression_window_includes_the_last_qualifying_mode() {
-        let response = response((8, 6, 5), &[[3, 2, 0], [7, 5, 4]]);
-        let window = response.get_compression_indices(0.5);
+        // In rolled order (zero frequency in the middle) the entries sit at
+        // x = 3 and 7 (of 8), y = 2 and 5 (of 6) and z = 0 and 4 (of 5).
+        let window = maxima((8, 6, 5), &[[7, 5, 0], [3, 2, 4]]).compression_indices(0.5);
         assert_eq!(
             (
                 window.ixmin,
@@ -321,10 +299,47 @@ mod tests {
 
     #[test]
     fn zero_target_keeps_everything() {
-        let response = response((8, 6, 5), &[[3, 2, 0]]);
-        let threshold = response.get_thres_from_compression_ratio(0.0);
-        let window = response.get_compression_indices(threshold);
+        let kernels = [maxima((8, 6, 5), &[[3, 2, 0]])];
+        let threshold = threshold_for_compression(&kernels, 0.0).unwrap();
+        let window = combined_window(&kernels, threshold);
         assert_eq!(window.total_compression_ratio(), 0.0);
         assert_eq!((window.ixmin, window.ixmax, window.izmax), (0, 8, 5));
+    }
+
+    #[test]
+    fn target_applies_to_the_union_of_all_kernels() {
+        // Two kernels with different supports: the achieved compression of
+        // their combined window reaches the target, which UU alone would miss.
+        let n = (16, 16, 9);
+        let narrow = maxima(
+            n,
+            &[
+                [0, 0, 0],
+                [1, 0, 0],
+                [15, 0, 0],
+                [0, 1, 0],
+                [0, 15, 0],
+                [0, 0, 1],
+            ],
+        );
+        let wide = maxima(
+            n,
+            &[
+                [0, 0, 0],
+                [3, 0, 0],
+                [13, 0, 0],
+                [0, 3, 0],
+                [0, 13, 0],
+                [0, 0, 3],
+            ],
+        );
+        let kernels = [narrow, wide];
+        let threshold = threshold_for_compression(&kernels, 0.8).unwrap();
+        let combined = combined_window(&kernels, threshold).total_compression_ratio();
+        let narrow_alone = kernels[0]
+            .compression_indices(threshold)
+            .total_compression_ratio();
+        assert!(combined >= 0.8);
+        assert!(narrow_alone > combined);
     }
 }

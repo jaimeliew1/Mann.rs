@@ -1,6 +1,6 @@
 use crate::constraint_system::{observations, Factorization, Observation, PairEvaluator, Phases};
 use crate::spectral_impulse::{
-    kernel_index, CompressionIndices, RetainedSpectrum, SpectralImpulseResponse,
+    combined_window, kernel_index, threshold_for_compression, RetainedSpectrum, SliceMaxima,
 };
 use crate::unconstrained::Stencil;
 use crate::utilities::{fourier_observation_grid, irfft3d, irfft3d_par, rfft3d, rfft3d_par};
@@ -535,23 +535,13 @@ fn retained_spectrum(
         spectrum.mapv_inplace(|v| v / scale as f32);
     }
 
-    let (kx, ky, kz) = stencil.p.aperiodic_linear_wave_numbers();
-    let impulse = |spectrum: &Array3<f32>| {
-        SpectralImpulseResponse::new(spectrum.clone(), kx.clone(), ky.clone(), kz.clone())
-    };
-    let reference = impulse(&spectra[0]);
-    let threshold = reference.get_thres_from_compression_ratio(compression_target);
-    let mut indices = reference.get_compression_indices(threshold);
-    drop(reference);
-    for spectrum in &spectra[1..] {
-        if spectrum.iter().any(|&v| v != 0.0) {
-            indices = CompressionIndices::combine_all([
-                indices,
-                impulse(spectrum).get_compression_indices(threshold),
-            ])
-            .unwrap();
-        }
-    }
+    let maxima: Vec<SliceMaxima> = spectra
+        .iter()
+        .filter(|spectrum| spectrum.iter().any(|&v| v != 0.0))
+        .map(SliceMaxima::of_spectrum)
+        .collect();
+    let threshold = threshold_for_compression(&maxima, compression_target)?;
+    let indices = combined_window(&maxima, threshold);
     let compression = indices.total_compression_ratio();
     Ok((RetainedSpectrum::new(&spectra, &indices), compression))
 }
@@ -950,7 +940,7 @@ mod tests {
     #[test]
     fn reported_compression_matches_the_stored_support() {
         let full = 31 * 23 * 13;
-        for target in [0.0, 0.8, 0.9] {
+        for target in [0.0, 0.5, 0.8] {
             let cs = ConstrainedStencil::try_new_with_observations(
                 smooth_stencil(true),
                 mixed_constraints(),
@@ -969,10 +959,14 @@ mod tests {
                 stored
             );
             // Discrete support sizes make the achieved ratio only approximate.
-            // The kernels are combined into one window that is wider than the
-            // UU window the target applies to, so the achieved ratio falls short.
-            assert!(cs.spectral_compression <= target + 1e-3);
-            assert!(target < 0.5 || cs.spectral_compression > 0.0);
+            // The support sizes are discrete, so the target is a lower bound
+            // that is overshot by at most a few slices.
+            assert!(cs.spectral_compression >= target);
+            assert!(
+                cs.spectral_compression < target + 0.1,
+                "{}",
+                cs.spectral_compression
+            );
         }
     }
 
@@ -987,11 +981,15 @@ mod tests {
             smooth_stencil(false),
             constraints,
             0.0,
-            0.9,
+            0.6,
             0,
         )
         .unwrap();
-        assert!(cs.spectral_compression > 0.3, "{}", cs.spectral_compression);
+        assert!(
+            cs.spectral_compression >= 0.6,
+            "{}",
+            cs.spectral_compression
+        );
         let (u, ..) = cs.turbulate(0.5, 2, false);
         for i in 0..8 {
             assert!((u[[2 * i, 2, 3]] - 0.3 * i as f32).abs() < 1e-4);

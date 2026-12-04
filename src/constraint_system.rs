@@ -234,7 +234,8 @@ impl Factorization {
             if let Err(LltError::NonPositivePivot { index }) = result {
                 return Err(format!(
                     "the constraint covariance matrix is singular (pivot {index}): constraints are \
-                     duplicated or linearly dependent, or too few spectral modes are retained"
+                     duplicated or linearly dependent, or too few spectral modes are retained \
+                     (try a lower spectral_compression_target)"
                 ));
             }
             return Ok((Factorization::Dense { factor, n }, 0.0));
