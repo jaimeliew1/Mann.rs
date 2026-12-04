@@ -1,11 +1,18 @@
 """
-Image-Constrained Turbulence Field Generator
+Image-constrained turbulence: the Mona Lisa in the wind.
 
-Converts images into constraint fields for turbulence generation.
-The main function `encode_image_as_constraint_field()` places image-based
-constraints at specified x-locations within a 3D computational domain.
+`encode_image_as_constraint_field()` turns the grey values of an image into
+streamwise-velocity constraints on one y-z plane of the box. The generated field
+reproduces the image on that plane exactly and is turbulent everywhere else, so
+the picture fades out with distance from the plane.
 
-In this example, the Mona Lisa is embedded within a turbulent wind field.
+One pixel is placed on every grid node of the plane (4096 constraints), which
+keeps them exact and cheap. The compression target is lowered from its default
+because this many constraints need many retained spectral modes (see
+docs/usage/stencil.md).
+
+Run:
+    python examples/example_05_monalisa.py
 """
 
 from pathlib import Path
@@ -17,15 +24,12 @@ from PIL import Image
 
 from mannrs import Stencil, Constraint
 
-
 IMAGE_FN = Path(__file__).parent / "mona_lisa.webp"
 
 ae, L, gamma = 0.05, 30, 3.9
 Lx, Ly, Lz = 1000, 1000, 1000
 Nx, Ny, Nz = 128, 64, 64
-# One pixel per grid node in the y-z plane: constraints on grid nodes are
-# applied with a single FFT, which makes thousands of them cheap.
-RES = Ny
+RES = Ny  # one pixel per grid node in the y-z plane
 
 
 def encode_image_as_constraint_field(
@@ -90,17 +94,21 @@ if __name__ == "__main__":
         .build()
     )
 
-    print(f"Correlation matrix sparsity: {100 * stencil.sparsity:.2f}%")
-    print(f"Spectral compression: {100 * stencil.spectral_compression:.2f}%")
+    print(f"Spectral compression: {100 * stencil.spectral_compression:.1f}%")
 
     print("Generating constrained turbulence...")
     wf = stencil.turbulence(ae, 1234, parallel=True)
 
     print("Plotting...")
-    fig, axes = plt.subplots(1, 8, figsize=(16, 2))
-    for slice, ax in zip(wf.U[::16], axes):
-        ax.imshow(slice)
+    fig, axes = plt.subplots(1, 8, figsize=(16, 2.4), layout="constrained")
+    step = Nx // 8
+    for ax, ix in zip(axes, range(0, Nx, step)):
+        ax.imshow(wf.U[ix], cmap="gray")
         ax.axis("off")
+        ax.set_title(f"x = {wf.x[ix]:.0f} m", fontsize="small")
+    fig.suptitle(
+        f"U in planes of constant x (the image is constrained at x = {Lx / 2:.0f} m)"
+    )
 
     print("Done!")
     plt.show()

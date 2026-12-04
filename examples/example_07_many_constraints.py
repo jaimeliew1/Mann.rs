@@ -44,7 +44,7 @@ def main() -> None:
 
     print(f"Building the constrained stencil for {len(constraints)} constraints...")
     start = perf_counter()
-    stencil = spec.constrain(constraints, spectral_compression_target=0.8).build()
+    stencil = spec.constrain(constraints).build()
     print(f"  stencil built in {perf_counter() - start:.1f} s")
     print(f"  spectral compression: {100 * stencil.spectral_compression:.1f}%")
 
@@ -54,7 +54,9 @@ def main() -> None:
 
     # Sanity checks: constraints are met, and the field stays turbulence-like.
     error = np.abs(wind.U[ix, iy, iz] - np.array([c.u for c in constraints]))
-    print(f"Constraint error: max {error.max():.1e} m/s, rms {np.sqrt(np.mean(error**2)):.1e} m/s")
+    print(
+        f"Constraint error: max {error.max():.1e} m/s, rms {np.sqrt(np.mean(error**2)):.1e} m/s"
+    )
     for name in "UVW":
         field = getattr(wind, name)
         ref = getattr(reference, name)
@@ -71,7 +73,9 @@ def main() -> None:
     for ax, field, title in zip(
         axes, (reference.U, wind.U), ("reference U", "constrained U")
     ):
-        ax.imshow(field[:, :, k].T, origin="lower", cmap="RdBu_r", vmin=-vmax, vmax=vmax)
+        ax.imshow(
+            field[:, :, k].T, origin="lower", cmap="RdBu_r", vmin=-vmax, vmax=vmax
+        )
         on_plane = iz == k
         ax.plot(ix[on_plane], iy[on_plane], "k.", ms=2)
         ax.set_title(f"{title} (constraints on the plane in black)")

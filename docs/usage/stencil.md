@@ -116,9 +116,18 @@ quality-filtered and averaged before using them as hard constraints. Non-finite
 values, a zero direction, a `corr_thres` below zero and a compression target
 outside `[0, 1)` raise a `ValueError`.
 
+`Constraint.los_direction(azimuth_deg, elevation_deg)` returns the unit beam
+vector, which is what is needed to place a gate at `lidar + range * direction`
+and to subtract the mean-wind projection `direction . U_mean`.
+
 An executable CSV-based example with sample data is available in
 [`examples/example_06_lidar_los_constraints.py`](../../examples/example_06_lidar_los_constraints.py)
-and [`examples/lidar_los_sample.csv`](../../examples/lidar_los_sample.csv).
+and [`examples/lidar_los_sample.csv`](../../examples/lidar_los_sample.csv). It
+builds the constraints with `Constraint.los`, generates a box and reports the fit
+of every gate, both by sampling the box (the gates are on grid nodes) and with
+`StencilInstance.constraint_errors`, which evaluates the Fourier observation and
+therefore also covers gates between grid nodes. Sampling the returned box with
+trilinear interpolation would not be a valid check for such gates.
 
 ### Constraint positions, exactness and cost
 

@@ -1,11 +1,13 @@
 """
-Plots the Mann frequency spectrum for given values of ae, L, and Gamma.
+Plots the Mann frequency spectra (UU, VV, WW, UW) for given ae, L and gamma.
+
+Run:
+    python examples/example_01_mann_spectra.py
 """
 
 import numpy as np
 import mannrs
 import matplotlib.pyplot as plt
-
 
 if __name__ == "__main__":
     # Parameters
