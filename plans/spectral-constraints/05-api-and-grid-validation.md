@@ -31,7 +31,9 @@ Tasks 1-3 define the Fourier behavior and solve.
 ## Implementation
 
 - Preserve the existing Rust `Constraint { x, y, z, u }` and Python
-  `Constraint(x, y, z, u)` and keyword forms. Keep the existing Python U/V/W
+  `Constraint(x, y, z, u)` and keyword forms. (Superseded: `u`, `v`, `w` and the other
+  observation fields are keyword-only, so the legacy `Constraint(x, y, z, u)` with a
+  positional `u` raises a `TypeError`.) Keep the existing Python U/V/W
   and `(coefficients, value)` forms and the low-level four- and seven-column
   input formats.
 - Python mirrors the Rust constructors: `Constraint.los(x, y, z, azimuth_deg,

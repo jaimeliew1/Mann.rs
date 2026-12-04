@@ -283,7 +283,8 @@ class Constraint(BaseModel, extra="allow"):
 
     A constraint fixes the projection `direction . (u, v, w)` of the velocity at
     `(x, y, z)` to `value`. `u`, `v` and `w` are shorthands for the axis
-    directions and may be combined at one point. `direction` is normalized
+    directions and may be combined at one point; they, like every other field
+    except the position, are keyword-only: `Constraint(x, y, z, u=8.5)`. `direction` is normalized
     (`value` is rescaled with it), and `coefficients` is a synonym of it. Use
     `Constraint.los` for lidar beams.
     """
@@ -309,9 +310,12 @@ class Constraint(BaseModel, extra="allow"):
 
     def __init__(self, *args, **kwargs):
         if args:
-            if len(args) != 4 or kwargs:
-                raise TypeError("positional constraints require exactly x, y, z, and u")
-            kwargs = dict(zip(("x", "y", "z", "u"), args))
+            if len(args) != 3 or {"x", "y", "z"} & kwargs.keys():
+                raise TypeError(
+                    "only the position can be positional: Constraint(x, y, z, u=...); "
+                    "pass u, v, w, direction and value as keywords"
+                )
+            kwargs = {**dict(zip(("x", "y", "z"), args)), **kwargs}
         super().__init__(**kwargs)
 
     @staticmethod

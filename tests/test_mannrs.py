@@ -368,6 +368,16 @@ def test_constraint_requires_valid_observation():
         )
 
 
+def test_only_the_position_may_be_positional():
+    assert Constraint(1.0, 2.0, 3.0, v=0.5).to_observation_rows() == [
+        (1.0, 2.0, 3.0, 0.0, 1.0, 0.0, 0.5)
+    ]
+    with pytest.raises(TypeError, match="keywords"):
+        Constraint(1.0, 2.0, 3.0, 0.5)
+    with pytest.raises(TypeError, match="keywords"):
+        Constraint(1.0, 2.0, x=3.0)
+
+
 def test_constraint_forms_map_to_observation_rows():
     at = dict(x=1.0, y=2.0, z=3.0)
     assert Constraint(**at, u=1.0, w=3.0).to_observation_rows() == [

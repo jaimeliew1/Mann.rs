@@ -78,7 +78,7 @@ def encode_image_as_constraint_field(
 
     for i, y in enumerate(y_coords):
         for j, z in enumerate(z_coords):
-            constraints.append(Constraint(x_location, y, z, arr[i, j]))
+            constraints.append(Constraint(x_location, y, z, u=arr[i, j]))
 
     return constraints
 
