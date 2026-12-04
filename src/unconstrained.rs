@@ -482,8 +482,14 @@ fn stencilate(p: &StencilParams, sinc_thres: f32, execution: Execution) -> Array
 
 /// The spectra `scale * D n` of the three velocity components on the extended
 /// half spectrum, for unit complex Gaussian `n`, without the inverse
-/// transform. The origin is zero. Only the iteration over the two outer axes
-/// depends on `execution`.
+/// transform. Only the iteration over the two outer axes depends on
+/// `execution`.
+///
+/// With the `1 / N` inverse transform, `scale = N sqrt(ae (2 pi)^3 / V)`
+/// (`N = nx ny nz`, `V` the extended volume) gives every mode `k` of the real
+/// field the covariance `ae (2 pi)^3 / V D D^T` of its wavenumber cell. The
+/// `kz = 0` and `kz = nz / 2` planes are made Hermitian, see
+/// [`hermitian_boundary_planes`]. The origin is zero.
 fn partial_turbulate(
     stencil: &ArrayView5<f32>,
     ae: f32,
@@ -495,7 +501,7 @@ fn partial_turbulate(
     let [lx, ly, lz] = p.extended_lengths();
 
     let KVolScaleFac: Complex32 = Complex::new(
-        2.0 * (nx * ny * (nz / 2 + 1)) as f32 * ((8.0 * ae * PI.powi(3)) / (lx * ly * lz)).sqrt(),
+        (nx * ny * nz) as f32 * ((8.0 * ae * PI.powi(3)) / (lx * ly * lz)).sqrt(),
         0.0,
     );
     let random: Array4<Complex32> = complex_random_gaussian(seed, nx, ny, nz / 2 + 1);
@@ -536,10 +542,39 @@ fn partial_turbulate(
         Execution::Parallel => slabs.par_for_each(&slab),
     }
 
+    hermitian_boundary_planes(&mut UVW_f);
     for c in 0..3 {
         UVW_f[[0, 0, 0, c]] = Complex::new(0.0, 0.0);
     }
     std::array::from_fn(|c| UVW_f.slice(s![.., .., .., c]).to_owned())
+}
+
+/// Replaces `F(k)` on the `kz = 0` and `kz = nz / 2` planes of the half spectra
+/// `(nx, ny, nz / 2 + 1, 3)` by `(F(k) + conj F(-k)) / sqrt(2)`, where `-k` is
+/// the conjugate partner `(-kx, -ky)` within the plane.
+///
+/// These planes are their own conjugate half, so the real field only keeps
+/// their Hermitian part `(F(k) + conj F(-k)) / 2`, which halves their energy.
+/// For independent `F(k)` and `F(-k)` with covariances `Phi(k)` and `Phi(-k)`,
+/// the result is Hermitian with covariance `(Phi(k) + Phi(-k)) / 2`. That is
+/// `Phi(k)` (the tensor is even), except at x or y Nyquist aliases, where the
+/// two stored tensors differ and are averaged, as `irfft3d` averages a real
+/// covariance spectrum. Self-conjugate points become `sqrt(2) Re F(k)`, real
+/// with covariance `Phi(k)`. No factorization is needed, so singular tensors are
+/// fine. The result is divergence-free where `-k` is not an alias, that is away
+/// from the x, y and z Nyquist modes.
+fn hermitian_boundary_planes(spectra: &mut Array4<Complex32>) {
+    let (nx, ny, nzh, _) = spectra.dim();
+    for iz in [0, nzh - 1] {
+        let plane = spectra.index_axis(Axis(2), iz).to_owned();
+        spectra
+            .index_axis_mut(Axis(2), iz)
+            .indexed_iter_mut()
+            .for_each(|((i, j, c), value)| {
+                let partner = plane[[(nx - i) % nx, (ny - j) % ny, c]];
+                *value = (plane[[i, j, c]] + partner.conj()) * std::f32::consts::FRAC_1_SQRT_2;
+            });
+    }
 }
 
 /// The three velocity fields on the extended grid.

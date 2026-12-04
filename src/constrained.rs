@@ -532,6 +532,11 @@ fn retained_spectrum(
 ) -> Result<(RetainedSpectrum, f64), String> {
     let pairs = [(0, 0), (0, 1), (0, 2), (1, 1), (1, 2), (2, 2)];
     let mut spectra: [Array3<f32>; 6] = pairs.map(|(a, b)| stencil.spectral_covariance_grid(a, b));
+    // Generated fields have no mean mode, which the sinc-corrected tensor would
+    // otherwise give a variance.
+    for spectrum in &mut spectra {
+        spectrum[[0, 0, 0]] = 0.0;
+    }
 
     // Variance of the unconstrained U field: sum of the half spectrum, counting
     // the conjugate half.

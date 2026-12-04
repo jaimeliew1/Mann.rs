@@ -180,5 +180,77 @@ drop imaginary cross-covariances or force an invalid tensor.
 
 ## Status
 
-Planned only. Example 3 and the boundary-plane sensitivity experiment were run;
-the model derivation, regression tests and fix remain to be done.
+Implemented.
+
+### Discrete model
+
+- Convention: `irfft3d` is the unnormalized-forward, `1 / N` inverse transform
+  (`N = nx ny nz` of the extended grid), `u(x) = 1/N sum_k H(k) exp(i k.x)` over
+  the full spectrum, with `H(-k) = conj H(k)` for a real field. Angular wavenumber
+  spacing `2 pi / L_i`, cell volume `dK = (2 pi)^3 / V`. Target: `E[H(k) H(k)^H] =
+  s^2 Phi(k)` with `sum_k Phi(k) dK` the variance, so `s = N sqrt(ae dK)`.
+  `D D^T = Phi` for the stencil decomposition `D` (real), and `n` is circular
+  complex Gaussian with `E[n n^H] = I`, `E[n n^T] = 0`.
+- Interior `kz` modes: `F = s D n` and the implicit conjugate partner give
+  `E[F F^H] = s^2 Phi` and pair variance `2 Phi dK`. The previous scale
+  `2 nx ny (nz/2 + 1)` exceeded `N` by `(nz + 2) / nz`.
+- Boundary planes (`kz = 0`, `kz = nz/2`): the c2r transform keeps only
+  `(F(k) + conj F(-k)) / 2` of independent values, covariance `s^2 (Phi(k) +
+  Phi(-k)) / 4`, half the target. Generation now stores `F'(k) = (F(k) + conj
+  F(-k)) / sqrt(2)`: Hermitian, covariance `(Phi(k) + Phi(-k)) / 2`, zero
+  pseudo-covariance. The Mann and sinc-corrected tensors are even in `k`, so this
+  is `Phi(k)` except at aliases. Self-conjugate points become `sqrt(2) Re F`, real
+  with covariance `Phi`. No factorization, so singular `Phi` is fine; the random
+  draws and their order are unchanged.
+- Nyquist aliases: `+-k_Nyquist` are one grid mode, but the stencil stores the
+  tensor at `-k_Nyquist` only. On the boundary planes an x or y Nyquist point and
+  its partner hold different tensors; their covariance is the average, which is
+  PSD, conjugate-consistent and equal to what `irfft3d` makes of a real covariance
+  spectrum. Interior Nyquist modes keep the existing convention (the stored half
+  defines the pair). Divergence vanishes for `k.D(k) = 0` pairs; at aliases (x, y
+  or z Nyquist) it is not representable and not guaranteed.
+- Origin: zero (zero-mean policy). The sinc-corrected tensor is nonzero at `k =
+  0`, so the constraint kernels now zero it too (`retained_spectrum`); otherwise
+  corrections used a mean-mode variance that generated fields lack (0.8-2 % of
+  the UU kernel variance in the examples).
+- Constrained kernels: `irfft3d` of the real covariance planes already applies the
+  boundary-plane average above, so with the origin removed the kernels are the
+  covariance of the generated field (scale cancels in the solve). An asymmetric
+  compression window keeps only the Hermitian part of unpaired boundary modes in
+  both `A` and the correction, which stays consistent and PSD; that is part of the
+  compression approximation.
+
+### Evidence
+
+- Before the fix (`cargo test --release discrete_spectrum`): boundary planes not
+  Hermitian (`(6, 4, 5) plane 0 at (0, 1): -20.10-60.96i vs -19.36-33.91i`), FFT
+  round trip lost the Nyquist plane imaginary part, interior UU ratio
+  `1.48 +- 0.04` (expected `(10/8)^2`), spatial covariance at lag `(1, 0, 0)`
+  `0.161` vs `0.208`; the divergence check passed.
+- After: `tests.rs::discrete_spectrum` checks Hermitian planes, serial/parallel
+  agreement, the FFT round trip, divergence, and per-class ensemble covariance
+  (interior, boundary pair, Nyquist alias, self-conjugate; all six component
+  pairs; 800 seeds; `|ratio - 1| < 5 se + 0.01`) on periodic and extended grids
+  with odd/even x and y, sinc on and off, `nz = 6, 8`; and the spatial covariance
+  at three lags against `irfft3d` of the kernel (100 seeds). Auto ratios are
+  within ~2 se of 1. A constrained test (U, V, W and LOS constraints on nodes,
+  sinc, no compression) matches dense Gaussian conditioning: the response to the
+  constraint values exactly (`1e-3`) and the conditional covariance over 400
+  seeds. It fails if either the generator fix or the kernel origin change is
+  reverted. Off-grid and compressed constraints rely on the existing residual and
+  refinement tests, as their conditional statistics are approximate by design.
+- The generation reference checksums were refreshed (seeded output changed). 47
+  Rust tests (debug and release) and 63 Python tests pass after
+  `maturin develop --release`.
+- Example 3 (20 seeds, original settings), observed / theory UU, VV, WW, UW:
+  `k = 0.196`: before `0.906, 0.922, 0.878, 0.915`, after `1.021, 0.980, 1.072,
+  1.074` (se 0.06-0.11); with 80 seeds `1.033, 1.048, 1.040, 1.056` (se
+  0.03-0.05). `k = 0.785`: `1.007, 1.012, 0.931, 0.970` -> `1.023, 1.004, 0.980,
+  1.012`. The roll-off at high `k` (`k = 12.6`: about `0.6, 0.82, 0.82, 0.52`) is
+  unchanged apart from the `nz / (nz + 2)` scale and comes from the grid.
+- Release timings (median of three fields, peak RSS, HEAD build vs fix):
+  `noncubic` 2048x64x32 serial 2.22 -> 2.23 s, parallel 1.14 -> 1.17 s, 1.06 /
+  1.04 GB unchanged; `smallouter` 8x512x256 serial 0.41 -> 0.43 s, parallel
+  0.23 -> 0.24 s, 0.35 / 0.29 GB unchanged. Seeded output changes; the U
+  variance of the flat `noncubic` box rose from 12.96 to 17.37 because much of
+  its energy is on the `kz = 0` plane.

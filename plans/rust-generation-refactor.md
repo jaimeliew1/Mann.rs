@@ -199,9 +199,11 @@ Finish with end-to-end equivalence and performance checks.
 
 ## Status
 
-Implemented. Baseline first: `generation_baseline::generation_matches_the_pre_refactor_reference`
+Implemented. Baseline first: `generation_baseline::generation_matches_the_reference`
 (`src/tests.rs`) holds checksums of the partial spectra and the cropped fields
-from the pre-refactor code (seed 17; three periodic, mixed and fully aperiodic
+from the pre-refactor code (refreshed after the boundary-plane fix in
+[spectral-boundary-planes.md](spectral-boundary-planes.md); seed 17; three
+periodic, mixed and fully aperiodic
 grids with odd and even sizes; regular and sinc tensors; serial and parallel).
 It passed before and after, together with a serial/parallel FFT comparison on
 non-cubic grids.

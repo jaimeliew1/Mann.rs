@@ -140,6 +140,14 @@ Once a stencil is built, turbulence fields can be generated with the `turbulence
 ae, seed = 0.1, 12345
 windfield = stencil.turbulence(ae, seed)
 ```
+Every resolved wavenumber of the (extended) box receives the Mann spectral
+tensor times its wavenumber-cell volume, including the `kz = 0` and `kz` Nyquist
+planes, whose spectra are generated with conjugate symmetry so that no energy is
+lost in the real transform. Version 2.1 fixed an energy deficit on these planes
+and a small over-scaling of the others: the same seed gives a different field than
+in earlier versions, and the variance of boxes with much energy at low `kz` (flat
+boxes) is noticeably higher.
+
 Here is a basic example of generating unconstrained turbulence with Mann.rs:
 
 ### **Saving turbulent wind fields**
