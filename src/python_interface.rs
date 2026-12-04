@@ -20,41 +20,13 @@ fn parse_wind_constraints(constraints: PyReadonlyArray2<'_, f32>) -> PyResult<Ve
     rows.rows()
         .into_iter()
         .map(|row| {
-            let constraint = if columns == 4 {
-                WindConstraint {
-                    x: row[0],
-                    y: row[1],
-                    z: row[2],
-                    coefficients: [1.0, 0.0, 0.0],
-                    value: row[3],
-                }
+            let (direction, value) = if columns == 4 {
+                ([1.0, 0.0, 0.0], row[3])
             } else {
-                WindConstraint {
-                    x: row[0],
-                    y: row[1],
-                    z: row[2],
-                    coefficients: [row[3], row[4], row[5]],
-                    value: row[6],
-                }
+                ([row[3], row[4], row[5]], row[6])
             };
-            if ![constraint.x, constraint.y, constraint.z, constraint.value]
-                .iter()
-                .all(|value| value.is_finite())
-                || !constraint
-                    .coefficients
-                    .iter()
-                    .all(|value| value.is_finite())
-            {
-                return Err(PyValueError::new_err(
-                    "constraint coordinates, coefficients, and values must be finite",
-                ));
-            }
-            if constraint.coefficients.iter().all(|&value| value == 0.0) {
-                return Err(PyValueError::new_err(
-                    "each constraint must have at least one nonzero coefficient",
-                ));
-            }
-            Ok(constraint)
+            WindConstraint::new([row[0], row[1], row[2]], direction, value)
+                .map_err(PyValueError::new_err)
         })
         .collect()
 }
