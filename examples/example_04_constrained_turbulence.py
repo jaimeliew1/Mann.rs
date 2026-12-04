@@ -2,12 +2,15 @@
 Constrained turbulence along a line.
 
 A sinusoidal streamwise velocity is imposed along the x axis at the centre of the
-box. Every realization of the constrained stencil follows it exactly at the
-constraint points, while the rest of the box stays turbulent and differs
-between seeds.
+box. Every realization of the constrained stencil follows it at the constraint
+points, while the rest of the box stays turbulent and differs between seeds.
 
-Constraints on grid nodes are met exactly and are cheap to apply; see
-docs/usage/stencil.md for constraints between grid nodes.
+The constraints sit between grid nodes along x, with a spacing that is not a
+whole number of grid cells. The constraint matrix is then interpolated, so each
+realization refines the weights against the exact response of the correction
+(`refinement_iterations`, default 5). The example compares the remaining
+constraint error without and with refinement. See docs/usage/stencil.md for
+details.
 
 Run:
     python examples/example_04_constrained_turbulence.py
@@ -23,23 +26,24 @@ Lx, Ly, Lz = 1000.0, 200.0, 200.0
 Nx, Ny, Nz = 300, 32, 32
 N_PERIODS = 3
 N_BOXES = 10
-CONSTRAINT_STEP = 2  # constrain every second grid node along the line
+CONSTRAINT_SPACING = 2.37  # grid cells between constraints along the line
+REFINEMENT_ITERATIONS = (0, 5)
 
 
 if __name__ == "__main__":
-    # The line sits on grid nodes (iy = iz = 16), so the constraints are exact.
+    # The line runs along grid nodes in y and z (iy = iz = 16), but in x the
+    # constraints and the lags between them fall between nodes.
     iy = iz = 16
-    ix = np.arange(0, Nx, CONSTRAINT_STEP)
-    x = ix * Lx / Nx
+    x = (0.5 + np.arange(0, Nx - 1.5, CONSTRAINT_SPACING)) * Lx / Nx
     u = 10 * np.sin(N_PERIODS * np.pi * x / Lx) + 5 * np.sin(
         5.2 * N_PERIODS * np.pi * x / Lx
     )
     y, z = iy * Ly / Ny, iz * Lz / Nz
     constraints = [Constraint(x=xi, y=y, z=z, u=ui) for xi, ui in zip(x, u)]
 
-    print(f"Building the stencil with {len(constraints)} constraints...")
-    stencil = (
-        Stencil(
+    print(f"Building the stencils with {len(constraints)} constraints...")
+    stencils = {
+        n: Stencil(
             L=30.0,
             gamma=3.2,
             Lx=Lx,
@@ -51,15 +55,24 @@ if __name__ == "__main__":
             sinc_thres=12.0,
             aperiodic_x=True,
         )
-        .constrain(constraints)
+        .constrain(constraints, refinement_iterations=n)
         .build()
-    )
+        for n in REFINEMENT_ITERATIONS
+    }
+    stencil = stencils[max(REFINEMENT_ITERATIONS)]
     print(f"Spectral compression: {100 * stencil.spectral_compression:.1f}%")
+
+    # Constraints between nodes are not grid values, so the errors are evaluated
+    # on the Fourier series of the generated field.
+    for n, s in stencils.items():
+        error = max(
+            np.abs(s.constraint_errors(ae=AE, seed=seed)).max()
+            for seed in range(N_BOXES)
+        )
+        print(f"Largest constraint error, {n} refinement passes: {error:.1e} m/s")
 
     print(f"Generating {N_BOXES} constrained turbulence boxes...")
     boxes = [stencil.turbulence(ae=AE, seed=seed) for seed in range(N_BOXES)]
-    error = max(np.abs(box.U[ix, iy, iz] - u).max() for box in boxes)
-    print(f"Largest deviation from the constraints: {error:.1e} m/s")
 
     print("Plotting...")
     fig = plt.figure(figsize=(14, 5), layout="constrained")
