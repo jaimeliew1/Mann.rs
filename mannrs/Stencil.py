@@ -259,8 +259,10 @@ class ConstraintSpec(BaseModel, extra="allow"):
     """List of velocity constraints at certain positions in 3D space."""
     spectral_compression_target: float = Field(0.8, ge=0, lt=1)
     """Requested compression ratio for the constraint impulse response, in [0, 1).
-    The achieved ratio is lower, because the six covariance kernels are stored on
-    one common window; read it from `StencilInstance.benchmark["spectral_compression"]`."""
+    The fraction of the spectrum actually discarded is at least the target, and
+    exceeds it by a few slices at most (see `StencilInstance.spectral_compression`).
+    Too high a target leaves too few modes for many constraints and raises a
+    singular-system error."""
     corr_thres: float = Field(0.0, ge=0)
     """Constraint matrix entries with an absolute value at or below this threshold
     are dropped to solve a sparse, inexact system. The default of 0 solves the exact

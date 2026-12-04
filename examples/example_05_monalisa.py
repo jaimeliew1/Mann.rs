@@ -86,7 +86,7 @@ if __name__ == "__main__":
     print(f"Generating turbulence stencil with {len(constraints)} constraints...")
     stencil = (
         Stencil(L=L, gamma=gamma, Nx=Nx, Ny=Ny, Nz=Nz, Lx=Lx, Ly=Ly, Lz=Lz)
-        .constrain(constraints, spectral_compression_target=0.9)
+        .constrain(constraints, spectral_compression_target=0.5)
         .build()
     )
 
