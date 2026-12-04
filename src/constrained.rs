@@ -22,13 +22,13 @@ pub struct WindConstraint {
     pub x: f32,
     pub y: f32,
     pub z: f32,
-    pub coefficients: [f32; 3],
+    pub direction: [f32; 3],
     pub value: f32,
 }
 
 impl WindConstraint {
     /// Builds the constraint `direction . u(position) = value`, rescaling so
-    /// that `coefficients` is a unit vector (`value` is scaled with it, which
+    /// that `direction` is a unit vector (`value` is scaled with it, which
     /// leaves the constraint unchanged).
     pub fn new(position: [f32; 3], direction: [f32; 3], value: f32) -> Result<Self, String> {
         let norm = direction.iter().map(|c| c * c).sum::<f32>().sqrt();
@@ -47,9 +47,39 @@ impl WindConstraint {
             x: position[0],
             y: position[1],
             z: position[2],
-            coefficients: direction.map(|c| c / norm),
+            direction: direction.map(|c| c / norm),
             value: value / norm,
         })
+    }
+
+    /// Streamwise velocity `u(position) = value`.
+    pub fn u(position: [f32; 3], value: f32) -> Result<Self, String> {
+        Self::new(position, [1.0, 0.0, 0.0], value)
+    }
+
+    /// Lateral velocity `v(position) = value`.
+    pub fn v(position: [f32; 3], value: f32) -> Result<Self, String> {
+        Self::new(position, [0.0, 1.0, 0.0], value)
+    }
+
+    /// Vertical velocity `w(position) = value`.
+    pub fn w(position: [f32; 3], value: f32) -> Result<Self, String> {
+        Self::new(position, [0.0, 0.0, 1.0], value)
+    }
+
+    /// Line-of-sight projection `n . u(position) = value` of a beam pointing
+    /// outward from the lidar, with azimuth measured from `+x` toward `+y` and
+    /// elevation above horizontal. A radial velocity that is positive toward
+    /// the instrument must be negated by the caller.
+    pub fn los_az_el(
+        position: [f32; 3],
+        azimuth_rad: f32,
+        elevation_rad: f32,
+        value: f32,
+    ) -> Result<Self, String> {
+        let (sin_az, cos_az) = azimuth_rad.sin_cos();
+        let (sin_el, cos_el) = elevation_rad.sin_cos();
+        Self::new(position, [cos_el * cos_az, cos_el * sin_az, sin_el], value)
     }
 }
 
@@ -96,7 +126,7 @@ impl ConstrainedStencil {
     ) -> Self {
         let observations = constraints
             .into_iter()
-            .map(|c| WindConstraint::new([c.x, c.y, c.z], [1.0, 0.0, 0.0], c.u))
+            .map(|c| WindConstraint::u([c.x, c.y, c.z], c.u))
             .collect::<Result<_, _>>()
             .expect("invalid constraint");
         Self::try_new_with_observations(
@@ -536,6 +566,14 @@ mod tests {
         )
     }
 
+    /// A length scale of several grid spacings concentrates the spectrum on the
+    /// low modes, so that compression has something to discard.
+    fn smooth_stencil(aperiodic: bool) -> Stencil {
+        Stencil::from_params(
+            6.0, 1.0, 16.0, 12.0, 12.0, 16, 12, 12, aperiodic, aperiodic, aperiodic, 0.0, false,
+        )
+    }
+
     fn constraint(position: [f32; 3], direction: [f32; 3], value: f32) -> WindConstraint {
         WindConstraint::new(position, direction, value).unwrap()
     }
@@ -578,10 +616,68 @@ mod tests {
     #[test]
     fn wind_constraint_normalizes_direction_and_rejects_zero() {
         let c = WindConstraint::new([0.0; 3], [0.0, 3.0, 4.0], 10.0).unwrap();
-        assert!((c.coefficients[1] - 0.6).abs() < 1e-6 && (c.coefficients[2] - 0.8).abs() < 1e-6);
+        assert!((c.direction[1] - 0.6).abs() < 1e-6 && (c.direction[2] - 0.8).abs() < 1e-6);
         assert!((c.value - 2.0).abs() < 1e-6);
         assert!(WindConstraint::new([0.0; 3], [0.0; 3], 1.0).is_err());
         assert!(WindConstraint::new([f32::NAN, 0.0, 0.0], [1.0, 0.0, 0.0], 1.0).is_err());
+    }
+
+    #[test]
+    fn component_and_los_constructors_build_unit_directions() {
+        let at = [1.0, 2.0, 3.0];
+        assert_eq!(
+            WindConstraint::u(at, 4.0).unwrap().direction,
+            [1.0, 0.0, 0.0]
+        );
+        assert_eq!(
+            WindConstraint::v(at, 4.0).unwrap().direction,
+            [0.0, 1.0, 0.0]
+        );
+        assert_eq!(
+            WindConstraint::w(at, 4.0).unwrap().direction,
+            [0.0, 0.0, 1.0]
+        );
+
+        // Azimuth runs from +x toward +y and elevation up from horizontal.
+        let los =
+            WindConstraint::los_az_el(at, 90f32.to_radians(), 30f32.to_radians(), 5.0).unwrap();
+        let expected = [0.0, 0.866_025_4, 0.5];
+        assert!(los
+            .direction
+            .iter()
+            .zip(expected)
+            .all(|(a, b)| (a - b).abs() < 1e-6));
+        assert_eq!(los.value, 5.0);
+        assert!(WindConstraint::los_az_el(at, f32::NAN, 0.0, 1.0).is_err());
+        assert!(WindConstraint::u(at, f32::INFINITY).is_err());
+    }
+
+    #[test]
+    fn odd_periodic_nz_is_rejected_not_a_panic() {
+        let params = |aperiodic_z, nz| {
+            Stencil::try_from_params(
+                1.0,
+                1.0,
+                8.0,
+                6.0,
+                7.0,
+                8,
+                6,
+                nz,
+                false,
+                false,
+                aperiodic_z,
+                0.0,
+                false,
+            )
+        };
+        assert!(params(false, 7).err().unwrap().contains("Nz must be even"));
+        assert!(params(true, 7).is_ok());
+        assert!(params(false, 0).is_err());
+        let invalid_length = Stencil::try_from_params(
+            1.0, 1.0, -8.0, 6.0, 6.0, 8, 6, 6, false, false, false, 0.0, false,
+        );
+        assert!(invalid_length.is_err());
     }
 
     #[test]
@@ -596,6 +692,26 @@ mod tests {
         .err()
         .unwrap();
         assert!(error.contains("outside the grid domain"), "{}", error);
+    }
+
+    #[test]
+    fn domain_ends_at_the_last_grid_node() {
+        // Nx = 8 and dx = 1, so the observation domain is [0, 7] on both
+        // periodic and aperiodic axes, and the gap up to the period is excluded.
+        for aperiodic in [false, true] {
+            let build = |x| {
+                ConstrainedStencil::try_new_with_observations(
+                    stencil(aperiodic),
+                    vec![constraint([x, 0.0, 0.0], [1.0, 0.0, 0.0], 1.0)],
+                    0.0,
+                    0.0,
+                    0,
+                )
+            };
+            assert!(build(7.0).is_ok());
+            assert!(build(7.01).is_err());
+            assert!(build(-0.01).is_err());
+        }
     }
 
     fn embedded_correction(cs: &ConstrainedStencil, weights: &[f64]) -> [Array3<Complex32>; 3] {
@@ -788,7 +904,7 @@ mod tests {
     fn scaled_directions_give_the_same_field() {
         let unit = constraint([2.0, 2.0, 2.0], [1.0, 0.0, 0.0], 1.0);
         let scaled = WindConstraint {
-            coefficients: [3.0, 0.0, 0.0],
+            direction: [3.0, 0.0, 0.0],
             value: 3.0,
             ..unit.clone()
         };
@@ -829,6 +945,57 @@ mod tests {
         .unwrap();
         assert_eq!(cs.spectrum.dim(), (15, 11, 7));
         assert_eq!(cs.spectral_compression, 0.0);
+    }
+
+    #[test]
+    fn reported_compression_matches_the_stored_support() {
+        let full = 31 * 23 * 13;
+        for target in [0.0, 0.8, 0.9] {
+            let cs = ConstrainedStencil::try_new_with_observations(
+                smooth_stencil(true),
+                mixed_constraints(),
+                0.0,
+                target,
+                0,
+            )
+            .unwrap();
+            let (nx, ny, nz) = cs.spectrum.dim();
+            let stored = 1.0 - (nx * ny * nz) as f64 / full as f64;
+            assert!(
+                (cs.spectral_compression - stored).abs() < 1e-12,
+                "target {}: reported {}, stored {}",
+                target,
+                cs.spectral_compression,
+                stored
+            );
+            // Discrete support sizes make the achieved ratio only approximate.
+            // The kernels are combined into one window that is wider than the
+            // UU window the target applies to, so the achieved ratio falls short.
+            assert!(cs.spectral_compression <= target + 1e-3);
+            assert!(target < 0.5 || cs.spectral_compression > 0.0);
+        }
+    }
+
+    #[test]
+    fn compressed_system_still_meets_grid_constraints() {
+        // The matrix and the correction share the retained support, so the
+        // constraints hold exactly at any compression level.
+        let constraints: Vec<WindConstraint> = (0..8)
+            .map(|i| constraint([2.0 * i as f32, 2.0, 3.0], [1.0, 0.0, 0.0], 0.3 * i as f32))
+            .collect();
+        let cs = ConstrainedStencil::try_new_with_observations(
+            smooth_stencil(false),
+            constraints,
+            0.0,
+            0.9,
+            0,
+        )
+        .unwrap();
+        assert!(cs.spectral_compression > 0.3, "{}", cs.spectral_compression);
+        let (u, ..) = cs.turbulate(0.5, 2, false);
+        for i in 0..8 {
+            assert!((u[[2 * i, 2, 3]] - 0.3 * i as f32).abs() < 1e-4);
+        }
     }
 
     #[test]

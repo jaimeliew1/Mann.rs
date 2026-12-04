@@ -43,10 +43,10 @@ pub fn observations(
         .iter()
         .enumerate()
         .map(|(index, c)| {
-            let norm = c.coefficients.iter().map(|v| (v * v) as f64).sum::<f64>().sqrt();
+            let norm = c.direction.iter().map(|v| (v * v) as f64).sum::<f64>().sqrt();
             let finite = [c.x, c.y, c.z, c.value]
                 .iter()
-                .chain(&c.coefficients)
+                .chain(&c.direction)
                 .all(|v| v.is_finite());
             if !finite || norm == 0.0 {
                 return Err(format!(
@@ -77,7 +77,7 @@ pub fn observations(
             Ok(Observation {
                 grid_position,
                 aligned: aligned.then_some(grid_index),
-                direction: c.coefficients.map(|v| v as f64 / norm),
+                direction: c.direction.map(|v| v as f64 / norm),
                 value: c.value as f64 / norm,
             })
         })

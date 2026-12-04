@@ -368,6 +368,109 @@ def test_constraint_requires_valid_observation():
         )
 
 
+def test_constraint_forms_map_to_observation_rows():
+    at = dict(x=1.0, y=2.0, z=3.0)
+    assert Constraint(**at, u=1.0, w=3.0).to_observation_rows() == [
+        (1.0, 2.0, 3.0, 1.0, 0.0, 0.0, 1.0),
+        (1.0, 2.0, 3.0, 0.0, 0.0, 1.0, 3.0),
+    ]
+    legacy = Constraint(**at, coefficients=(0.0, 3.0, 4.0), value=10.0)
+    direction = Constraint(**at, direction=(0.0, 3.0, 4.0), value=10.0)
+    assert legacy.to_observation_rows() == direction.to_observation_rows()
+
+    los = Constraint.los(**at, azimuth_deg=90.0, elevation_deg=30.0, value=5.0)
+    (row,) = los.to_observation_rows()
+    assert np.allclose(row[3:6], (0.0, np.cos(np.radians(30)), 0.5), atol=1e-12)
+    assert row[6] == 5.0
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        dict(x=np.nan, y=0.0, z=0.0, u=1.0),
+        dict(x=0.0, y=0.0, z=0.0, u=np.inf),
+        dict(x=0.0, y=0.0, z=0.0, direction=(np.nan, 0.0, 1.0), value=1.0),
+        dict(x=0.0, y=0.0, z=0.0, direction=(0.0, 0.0, 0.0), value=1.0),
+        dict(x=0.0, y=0.0, z=0.0, direction=(1.0, 0.0, 0.0)),
+        dict(x=0.0, y=0.0, z=0.0, u=1.0, direction=(1.0, 0.0, 0.0), value=1.0),
+        dict(
+            x=0.0,
+            y=0.0,
+            z=0.0,
+            direction=(1.0, 0.0, 0.0),
+            coefficients=(1.0, 0.0, 0.0),
+            value=1.0,
+        ),
+    ],
+)
+def test_invalid_constraints_are_rejected(kwargs):
+    with pytest.raises(ValueError):
+        Constraint(**kwargs)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        dict(corr_thres=-1.0),
+        dict(corr_thres=float("nan")),
+        dict(spectral_compression_target=1.0),
+        dict(spectral_compression_target=-0.1),
+    ],
+)
+def test_invalid_thresholds_are_rejected(kwargs):
+    with pytest.raises(ValueError):
+        Stencil(**params).constrain(constraints, **kwargs)
+
+
+def test_unscaled_direction_gives_the_same_field():
+    at = dict(x=50.0, y=100.0, z=100.0)
+    fields = []
+    for scale in (1.0, 3.0):
+        constraint = Constraint(**at, direction=(0.0, 3.0 * scale, 4.0 * scale), value=10.0 * scale)
+        wind = (
+            Stencil(**params, parallel=False)
+            .constrain([constraint], spectral_compression_target=0.0)
+            .build()
+            .turbulence(ae, seed, parallel=False)
+        )
+        fields.append(wind.V)
+    assert np.allclose(*fields, atol=1e-5)
+
+
+def test_los_constraint_is_met_on_the_grid():
+    dx = params["Lx"] / params["Nx"]
+    constraint = Constraint.los(
+        4 * dx, 5 * dx, 6 * dx, azimuth_deg=120.0, elevation_deg=25.0, value=-1.5
+    )
+    wind = (
+        Stencil(**params, parallel=False)
+        .constrain([constraint], spectral_compression_target=0.0)
+        .build()
+        .turbulence(ae, seed, parallel=False)
+    )
+    (row,) = constraint.to_observation_rows()
+    n = np.array(row[3:6])
+    at = (4, 5, 6)
+    assert np.isclose(n @ [wind.U[at], wind.V[at], wind.W[at]], -1.5, atol=1e-4)
+
+
+def test_domain_ends_at_last_grid_node():
+    dx = params["Lx"] / params["Nx"]
+    stencil = Stencil(**params, parallel=False)
+    stencil.constrain([Constraint(x=(params["Nx"] - 1) * dx, y=0.0, z=0.0, u=1.0)]).build()
+    with pytest.raises(ValueError, match="outside the grid domain"):
+        stencil.constrain([Constraint(x=params["Nx"] * dx, y=0.0, z=0.0, u=1.0)]).build()
+
+
+def test_odd_periodic_nz_is_rejected():
+    odd = {**params, "Nz": 15, "aperiodic_z": False}
+    with pytest.raises(ValueError, match="Nz must be even"):
+        Stencil(**odd).build()
+    with pytest.raises(ValueError, match="Nz must be even"):
+        Stencil(**odd).constrain(constraints).build()
+    assert Stencil(**{**odd, "aperiodic_z": True}).build()
+
+
 def fourier_evaluate(field, spacing, point):
     """Evaluates the Fourier series of a periodic real field at an arbitrary
     point. The Nyquist mode of an even-length axis is split as a cosine."""

@@ -283,3 +283,48 @@ impl RetainedSpectrum {
         out
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn response(shape: (usize, usize, usize), nonzero: &[[usize; 3]]) -> SpectralImpulseResponse {
+        let mut impulse = Array3::zeros(shape);
+        for &[i, j, k] in nonzero {
+            impulse[[i, j, k]] = Complex32::new(1.0, 0.0);
+        }
+        SpectralImpulseResponse {
+            impulse,
+            kx: Array1::zeros(shape.0),
+            ky: Array1::zeros(shape.1),
+            kz: Array1::zeros(shape.2),
+        }
+    }
+
+    #[test]
+    fn compression_window_includes_the_last_qualifying_mode() {
+        let response = response((8, 6, 5), &[[3, 2, 0], [7, 5, 4]]);
+        let window = response.get_compression_indices(0.5);
+        assert_eq!(
+            (
+                window.ixmin,
+                window.ixmax,
+                window.iymin,
+                window.iymax,
+                window.izmax
+            ),
+            (3, 8, 2, 6, 5)
+        );
+        let expected = 1.0 - (5.0 * 4.0 * 5.0) / (8.0 * 6.0 * 5.0);
+        assert!((window.total_compression_ratio() - expected).abs() < 1e-12);
+    }
+
+    #[test]
+    fn zero_target_keeps_everything() {
+        let response = response((8, 6, 5), &[[3, 2, 0]]);
+        let threshold = response.get_thres_from_compression_ratio(0.0);
+        let window = response.get_compression_indices(threshold);
+        assert_eq!(window.total_compression_ratio(), 0.0);
+        assert_eq!((window.ixmin, window.ixmax, window.izmax), (0, 8, 5));
+    }
+}

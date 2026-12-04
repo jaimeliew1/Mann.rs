@@ -63,7 +63,17 @@ Tasks 1-3 establish the correct reference behavior.
 
 ## Status
 
-Partly implemented: only the six unique kernels are stored, the compression
+Implemented, apart from the optional follow-up below. Tests cover the exclusive
+compression end indices (`spectral_impulse::tests`), the lossless zero target,
+that the reported compression equals the stored support, and that grid
+constraints still hold at 80-90% compression
+(`constrained::tests::reported_compression_matches_the_stored_support`,
+`compressed_system_still_meets_grid_constraints`). The target applies to the UU
+kernel only; the six kernels share the union window, so the achieved ratio is
+at most the target (0.8 gave 0.53 on a smooth stencil, 0 for a broad spectrum).
+The `docs/usage/stencil.md` text and the `ConstraintSpec` docstring say so.
+
+Details: only the six unique kernels are stored, the compression
 end indices are exclusive (a qualifying last mode is no longer dropped), and no
 per-constraint spatial or full-size temporary fields are built. Per
 realization the correction is one FFT for constraints on grid nodes.

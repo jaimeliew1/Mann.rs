@@ -74,3 +74,24 @@ Tasks 1-3 define the Fourier behavior and solve.
 
 - `mannrs/Stencil.py`, `src/python_interface.rs`, `src/constrained.rs`.
 - `src/unconstrained.rs`, `src/utilities.rs`, `Cargo.toml`.
+
+## Status
+
+Implemented, with these choices:
+
+- `WindConstraint { direction, value }` is the core type (`src/constrained.rs`),
+  with `new`, `u`, `v`, `w` and `los_az_el` constructors taking
+  `position: [f32; 3]`. The legacy `Constraint { x, y, z, u }` is unchanged.
+- Python: `Constraint.los(...)`, `direction=` (with `coefficients=` kept as a
+  synonym), finite-value validation, and `corr_thres >= 0` and
+  `0 <= spectral_compression_target < 1` validated by pydantic (and again in
+  Rust).
+- `StencilParams::validate` and `Stencil::try_from_params` return errors instead
+  of panicking; odd periodic `Nz` is rejected explicitly (odd `Nx`, `Ny`, and
+  aperiodic `Nz` work). The Python classes raise `ValueError`.
+- Endpoint policy: observation positions lie on `[0, (N-1) dx]` on every axis
+  (periodic or not); the gap between the last node and the period is rejected.
+  The half-open grid `x_i = i L / N` replaces `dev`'s inclusive `L / (N-1)`
+  spacing; this is documented in `docs/usage/stencil.md`.
+- Rust packaging (`crate-type = ["cdylib"]` only) is tracked as a follow-up and
+  is not changed here; the Rust API is usable inside the crate only.

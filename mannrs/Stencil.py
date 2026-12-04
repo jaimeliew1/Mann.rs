@@ -2,7 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 from time import perf_counter
-from typing import Literal, Optional, Union
+from math import cos, radians, sin
+from typing import Annotated, Literal, Optional, Union
 
 import numpy as np
 import toml
@@ -18,6 +19,11 @@ from pydantic import (
 
 from .mannrs import RustConstrainedStencil, RustStencil
 from .Windfield import Windfield
+
+
+Finite = Annotated[float, Field(allow_inf_nan=False)]
+
+Vector3 = tuple[Finite, Finite, Finite]
 
 
 class Stencil(BaseModel, extra="allow"):
@@ -251,9 +257,11 @@ class ConstraintSpec(BaseModel, extra="allow"):
 
     constraints: list[Constraint] = Field(..., repr=False)
     """List of velocity constraints at certain positions in 3D space."""
-    spectral_compression_target: float = 0.8
-    """Desired compression ratio for the constraint impulse response."""
-    corr_thres: float = 0.0
+    spectral_compression_target: float = Field(0.8, ge=0, lt=1)
+    """Requested compression ratio for the constraint impulse response, in [0, 1).
+    The achieved ratio is lower, because the six covariance kernels are stored on
+    one common window; read it from `StencilInstance.benchmark["spectral_compression"]`."""
+    corr_thres: float = Field(0.0, ge=0)
     """Constraint matrix entries with an absolute value at or below this threshold
     are dropped to solve a sparse, inexact system. The default of 0 solves the exact
     dense system, which is usually faster for correlated turbulence."""
@@ -270,24 +278,32 @@ class ConstraintSpec(BaseModel, extra="allow"):
 class Constraint(BaseModel, extra="allow"):
     """
     One or more linear velocity constraints at a specific point in space.
+
+    A constraint fixes the projection `direction . (u, v, w)` of the velocity at
+    `(x, y, z)` to `value`. `u`, `v` and `w` are shorthands for the axis
+    directions and may be combined at one point. `direction` is normalized
+    (`value` is rescaled with it), and `coefficients` is a synonym of it. Use
+    `Constraint.los` for lidar beams.
     """
 
-    x: float
+    x: Finite
     """X-coordinate of the constraint point (m)."""
-    y: float
+    y: Finite
     """Y-coordinate of the constraint point (m)."""
-    z: float
+    z: Finite
     """Z-coordinate of the constraint point (m)."""
-    u: Optional[float] = None
+    u: Optional[Finite] = None
     """Desired streamwise velocity (m/s)."""
-    v: Optional[float] = None
+    v: Optional[Finite] = None
     """Desired lateral velocity (m/s)."""
-    w: Optional[float] = None
+    w: Optional[Finite] = None
     """Desired vertical velocity (m/s)."""
-    coefficients: Optional[tuple[float, float, float]] = None
-    """Weights for a linear observation of (u, v, w)."""
-    value: Optional[float] = None
-    """Desired value of the weighted velocity observation (m/s)."""
+    direction: Optional[Vector3] = None
+    """Direction `n` of the observed velocity projection `n . (u, v, w)`."""
+    coefficients: Optional[Vector3] = None
+    """Synonym of `direction`."""
+    value: Optional[Finite] = None
+    """Desired value of the projection onto `direction` (m/s)."""
 
     def __init__(self, *args, **kwargs):
         if args:
@@ -296,41 +312,62 @@ class Constraint(BaseModel, extra="allow"):
             kwargs = dict(zip(("x", "y", "z", "u"), args))
         super().__init__(**kwargs)
 
+    @classmethod
+    def los(
+        cls,
+        x: float,
+        y: float,
+        z: float,
+        azimuth_deg: float,
+        elevation_deg: float,
+        value: float,
+    ) -> Constraint:
+        """
+        Line-of-sight projection of a beam pointing outward from the lidar.
+
+        The azimuth is measured from +x toward +y and the elevation above the
+        horizontal. `value` is the velocity along the beam with the mean wind
+        already subtracted. There is no sign argument: a radial velocity that is
+        positive toward the instrument must be negated before it is passed.
+        """
+        azimuth, elevation = radians(azimuth_deg), radians(elevation_deg)
+        direction = (
+            cos(elevation) * cos(azimuth),
+            cos(elevation) * sin(azimuth),
+            sin(elevation),
+        )
+        return cls(x=x, y=y, z=z, direction=direction, value=value)
+
+    @property
+    def _weights(self) -> Optional[Vector3]:
+        return self.direction if self.direction is not None else self.coefficients
+
     @model_validator(mode="after")
     def validate_observation(self) -> Constraint:
         component_values = (self.u, self.v, self.w)
         has_component_values = any(value is not None for value in component_values)
-        has_linear_value = self.value is not None
+        has_value = self.value is not None
 
-        if self.coefficients is not None or has_linear_value:
-            if self.coefficients is None or not has_linear_value:
-                raise ValueError("coefficients and value must be provided together")
+        if self.direction is not None and self.coefficients is not None:
+            raise ValueError("use either direction or coefficients, not both")
+        if self._weights is not None or has_value:
+            if self._weights is None or not has_value:
+                raise ValueError("direction and value must be provided together")
             if has_component_values:
                 raise ValueError("use either component values or a linear observation")
-            if not any(self.coefficients):
-                raise ValueError("linear observation coefficients cannot all be zero")
+            if not any(self._weights):
+                raise ValueError("observation direction cannot be zero")
         elif not has_component_values:
-            raise ValueError("provide at least one of u, v, w, or a linear observation")
+            raise ValueError("provide at least one of u, v, w, or a direction and value")
 
         return self
 
     def to_observation_rows(
         self,
     ) -> list[tuple[float, float, float, float, float, float, float]]:
-        if self.coefficients is not None:
+        if self._weights is not None:
             assert self.value is not None
-            coefficient_u, coefficient_v, coefficient_w = self.coefficients
-            return [
-                (
-                    self.x,
-                    self.y,
-                    self.z,
-                    coefficient_u,
-                    coefficient_v,
-                    coefficient_w,
-                    self.value,
-                )
-            ]
+            return [(self.x, self.y, self.z, *self._weights, self.value)]
 
         rows = []
         if self.u is not None:
