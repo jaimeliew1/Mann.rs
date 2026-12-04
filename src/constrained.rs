@@ -3,7 +3,7 @@ use crate::spectral_impulse::{
     combined_window, kernel_index, threshold_for_compression, RetainedSpectrum, SliceMaxima,
 };
 use crate::unconstrained::Stencil;
-use crate::utilities::{fourier_observation_grid, irfft3d, irfft3d_par, rfft3d, rfft3d_par};
+use crate::utilities::{fourier_observation_grid, Execution};
 
 use ndarray::prelude::*;
 use numpy::{Complex32, Complex64};
@@ -302,11 +302,7 @@ impl ConstrainedStencil {
                 let o = &self.observations[j];
                 grid[o.aligned.unwrap()] += (o.direction[c] * weights[j]) as f32;
             }
-            let transformed = if parallel {
-                rfft3d_par(&mut grid)
-            } else {
-                rfft3d(&mut grid)
-            };
+            let transformed = Execution::from(parallel).rfft3d(&mut grid);
             for ((ix, iy, iz), value) in g.slice_mut(s![.., .., .., c]).indexed_iter_mut() {
                 *value += transformed[[
                     self.spectrum.x[ix].index,
@@ -346,16 +342,10 @@ impl ConstrainedStencil {
     fn observe(&self, correction: &Array4<Complex32>, parallel: bool) -> Vec<f64> {
         let mut observed = vec![0.0; self.observations.len()];
         if !self.fft.is_empty() {
-            let fields: Vec<Array3<f32>> = (0..3)
-                .map(|c| {
-                    let mut spectrum = self.spectrum.embed(&correction.index_axis(Axis(3), c));
-                    if parallel {
-                        irfft3d_par(&mut spectrum)
-                    } else {
-                        irfft3d(&mut spectrum)
-                    }
-                })
-                .collect();
+            let fields: [Array3<f32>; 3] = std::array::from_fn(|c| {
+                let mut spectrum = self.spectrum.embed(&correction.index_axis(Axis(3), c));
+                Execution::from(parallel).irfft3d(&mut spectrum)
+            });
             for &j in &self.fft {
                 let o = &self.observations[j];
                 let g = o.aligned.unwrap();
@@ -453,11 +443,7 @@ impl ConstrainedStencil {
     ) -> ((Array3<f32>, Array3<f32>, Array3<f32>), Option<Vec<f64>>) {
         let inverse = |spectrum: &mut Array3<Complex32>| {
             let q = &self.stencil.p;
-            let field = if parallel {
-                irfft3d_par(spectrum)
-            } else {
-                irfft3d(spectrum)
-            };
+            let field = Execution::from(parallel).irfft3d(spectrum);
             field.slice(s![..q.Nx, ..q.Ny, ..q.Nz]).to_owned()
         };
 
@@ -470,27 +456,17 @@ impl ConstrainedStencil {
         let residual = self.residual(fields.as_ref(), &spectra);
         let (correction, errors) = self.solve(&residual, parallel, report);
 
-        let corrected: Vec<Array3<f32>> = (0..3)
-            .map(|c| {
-                let mut spectrum = self.spectrum.embed(&correction.index_axis(Axis(3), c));
-                match &fields {
-                    Some(fields) => &fields[c] + &inverse(&mut spectrum),
-                    None => {
-                        spectrum += &spectra[c];
-                        inverse(&mut spectrum)
-                    }
+        let [u, v, w]: [Array3<f32>; 3] = std::array::from_fn(|c| {
+            let mut spectrum = self.spectrum.embed(&correction.index_axis(Axis(3), c));
+            match &fields {
+                Some(fields) => &fields[c] + &inverse(&mut spectrum),
+                None => {
+                    spectrum += &spectra[c];
+                    inverse(&mut spectrum)
                 }
-            })
-            .collect();
-        let mut corrected = corrected.into_iter();
-        (
-            (
-                corrected.next().unwrap(),
-                corrected.next().unwrap(),
-                corrected.next().unwrap(),
-            ),
-            errors,
-        )
+            }
+        });
+        ((u, v, w), errors)
     }
 
     pub fn turbulate(
@@ -549,6 +525,7 @@ fn retained_spectrum(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::utilities::irfft3d;
 
     fn stencil(aperiodic: bool) -> Stencil {
         Stencil::from_params(

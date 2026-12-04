@@ -199,4 +199,37 @@ Finish with end-to-end equivalence and performance checks.
 
 ## Status
 
-Planned only; no numerical implementation changes are part of this document.
+Implemented. Baseline first: `generation_baseline::generation_matches_the_pre_refactor_reference`
+(`src/tests.rs`) holds checksums of the partial spectra and the cropped fields
+from the pre-refactor code (seed 17; three periodic, mixed and fully aperiodic
+grids with odd and even sizes; regular and sinc tensors; serial and parallel).
+It passed before and after, together with a serial/parallel FFT comparison on
+non-cubic grids.
+
+- `StencilParams::extended_shape` / `extended_lengths` replace the repeated
+  extended-grid arithmetic (`aperiodic_linear_wave_numbers`, `decompose_stencil`
+  and the generation paths).
+- `Execution::{Serial, Parallel}` (`src/utilities.rs`) selects the iteration
+  (`for_each` or `par_for_each`) in the shared stencil fill and the shared partial
+  turbulence. Its `rfft3d` and `irfft3d` methods are the single 3D real FFT
+  pipelines, branching only around the `ndrustfft` calls. `Stencil::from_params`,
+  `turbulate` and `partial_turbulate` keep their signatures and tuple returns.
+- `stencilate` (one function with the sinc selection), `partial_turbulate` and
+  `turbulate` replace the serial/parallel pairs; the unused non-sinc stencil
+  functions were removed. Spectra and fields are `[Array3; 3]` internally and each
+  spectrum is released after its transform. `constrained.rs` uses the same FFT
+  methods and `std::array::from_fn` instead of vectors and `next().unwrap()`.
+- The non-sinc `stencilate`/`stencilate_par` and the `rfft3d_par`/`irfft3d_par`
+  helpers had no callers outside the crate and were removed. The nested
+  parallel traversal and the always-parallel constrained steps are unchanged, and
+  `docs/usage/basic_usage.md` now says so.
+- Verification: 40 Rust tests (debug and release) and 62 Python tests pass against
+  a fresh `maturin develop --release`. Python checksums of the fields match the
+  pre-refactor build exactly for all workloads below. Release timings (96 core
+  machine, wall time, median of three fields, peak RSS; 96 and 8 threads; before ->
+  after) are within noise, e.g. at 96 threads, serial `smallouter` field
+  0.35-0.43 s -> 0.40-0.41 s, parallel `constrained` field 0.69-0.75 s -> 0.69-0.73 s,
+  `noncubic` parallel field 1.14 s -> 1.12 s, peak RSS 1.03 GB -> 1.03 GB.
+  Workloads: `noncubic` 2048x64x32 (`L = 30`, `gamma = 3.9`, aperiodic y, z),
+  `smallouter` 8x512x256, `constrained` 128x64x64 with 1 000 grid-node plus
+  100 off-grid U constraints.
