@@ -58,9 +58,9 @@ impl RustStencil {
         aperiodic_z: bool,
         parallel: bool,
         sinc_thres: f32,
-    ) -> Self {
-        RustStencil {
-            stencil: Stencil::from_params(
+    ) -> PyResult<Self> {
+        Ok(RustStencil {
+            stencil: Stencil::try_from_params(
                 L,
                 gamma,
                 Lx,
@@ -74,8 +74,9 @@ impl RustStencil {
                 aperiodic_z,
                 sinc_thres,
                 parallel,
-            ),
-        }
+            )
+            .map_err(PyValueError::new_err)?,
+        })
     }
     fn constrain<'py>(
         &self,
@@ -229,27 +230,30 @@ impl RustConstrainedStencil {
         sinc_thres: f32,
     ) -> PyResult<Self> {
         let constraints_new = parse_wind_constraints(constraints)?;
-        let stencil = ConstrainedStencil::try_new_with_observations(
-            Stencil::from_params(
-                L,
-                gamma,
-                Lx,
-                Ly,
-                Lz,
-                Nx,
-                Ny,
-                Nz,
-                aperiodic_x,
-                aperiodic_y,
-                aperiodic_z,
-                sinc_thres,
-                parallel,
-            ),
-            constraints_new,
-            corr_thres,
-            spectral_compression_target,
-            refinement_iterations,
+        let stencil = Stencil::try_from_params(
+            L,
+            gamma,
+            Lx,
+            Ly,
+            Lz,
+            Nx,
+            Ny,
+            Nz,
+            aperiodic_x,
+            aperiodic_y,
+            aperiodic_z,
+            sinc_thres,
+            parallel,
         )
+        .and_then(|stencil| {
+            ConstrainedStencil::try_new_with_observations(
+                stencil,
+                constraints_new,
+                corr_thres,
+                spectral_compression_target,
+                refinement_iterations,
+            )
+        })
         .map_err(PyValueError::new_err)?;
         Ok(RustConstrainedStencil { stencil })
     }

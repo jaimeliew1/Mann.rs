@@ -36,6 +36,32 @@ impl StencilParams {
         )
     }
 
+    /// Rejects parameters the transforms cannot handle.
+    pub fn validate(&self) -> Result<(), String> {
+        let positive = |v: f32| v.is_finite() && v > 0.0;
+        if ![self.L, self.Lx, self.Ly, self.Lz]
+            .iter()
+            .copied()
+            .all(positive)
+        {
+            return Err("L, Lx, Ly and Lz must be finite and positive".to_string());
+        }
+        if !self.gamma.is_finite() || self.gamma < 0.0 {
+            return Err("gamma must be finite and non-negative".to_string());
+        }
+        if self.Nx == 0 || self.Ny == 0 || self.Nz == 0 {
+            return Err("Nx, Ny and Nz must be at least 1".to_string());
+        }
+        // The real transform along z needs an even length.
+        if !self.aperiodic_z && self.Nz % 2 == 1 {
+            return Err(format!(
+                "Nz must be even when z is periodic (got {}); use an even Nz or aperiodic_z",
+                self.Nz
+            ));
+        }
+        Ok(())
+    }
+
     /// Returns the grid spacing, which the aperiodic extension does not change.
     pub fn spacing(&self) -> [f32; 3] {
         [
@@ -105,6 +131,40 @@ impl Stencil {
         sinc_thres: f32,
         parallel: bool,
     ) -> Self {
+        Self::try_from_params(
+            L,
+            gamma,
+            Lx,
+            Ly,
+            Lz,
+            Nx,
+            Ny,
+            Nz,
+            aperiodic_x,
+            aperiodic_y,
+            aperiodic_z,
+            sinc_thres,
+            parallel,
+        )
+        .expect("invalid stencil parameters")
+    }
+
+    /// Like `from_params`, but returns an error for invalid parameters.
+    pub fn try_from_params(
+        L: f32,
+        gamma: f32,
+        Lx: f32,
+        Ly: f32,
+        Lz: f32,
+        Nx: usize,
+        Ny: usize,
+        Nz: usize,
+        aperiodic_x: bool,
+        aperiodic_y: bool,
+        aperiodic_z: bool,
+        sinc_thres: f32,
+        parallel: bool,
+    ) -> Result<Self, String> {
         let p: StencilParams = StencilParams {
             L: L,
             gamma: gamma,
@@ -118,16 +178,17 @@ impl Stencil {
             aperiodic_y: aperiodic_y,
             aperiodic_z: aperiodic_z,
         };
+        p.validate()?;
         let stencil: Array5<f32>;
         if parallel {
             stencil = stencilate_sinc_par(&p, sinc_thres);
         } else {
             stencil = stencilate_sinc(&p, sinc_thres);
         }
-        Stencil {
+        Ok(Stencil {
             p: p,
             stencil: stencil,
-        }
+        })
     }
 
     pub fn turbulate(

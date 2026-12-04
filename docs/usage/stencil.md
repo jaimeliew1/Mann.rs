@@ -86,27 +86,35 @@ components:
 Constraint(x=1000.0, y=0.0, z=100.0, u=8.5, v=0.2, w=-0.1)
 ```
 
-For scalar observations such as a LiDAR radial velocity, provide coefficients
-in `(u, v, w)` order. For azimuth `theta` measured from +x toward +y and
-elevation `phi` above the horizontal, the beam direction is
-`(cos(phi) cos(theta), cos(phi) sin(theta), sin(phi))`. Reverse its sign if
-needed to match the instrument's positive radial-velocity convention:
+A scalar observation fixes the projection `n . (u, v, w)` of the velocity on a
+direction `n`. For a LiDAR beam use `Constraint.los`, which takes the azimuth
+measured from +x toward +y and the elevation above the horizontal, both in
+degrees, and the measured velocity along the beam:
 
 ```python
-Constraint(
-    x=1000.0,
-    y=200.0,
-    z=100.0,
-    coefficients=(0.8, 0.6, 0.0),
-    value=8.5,
-)
+Constraint.los(x=1000.0, y=200.0, z=100.0, azimuth_deg=30.0, elevation_deg=5.0, value=-1.2)
 ```
 
-The observation means `cu*u + cv*v + cw*w = value`. Constraints are
-deterministic point observations. If constraining turbulence fluctuations,
-subtract the mean-wind contribution from measured LOS velocities first.
-Noisy LiDAR measurements should be quality-filtered and averaged before using
-them as hard constraints.
+The beam direction points outward from the instrument and there is no sign
+argument. If the instrument reports a radial velocity that is positive toward
+it, pass the negated measurement. Any other projection can be given with
+`direction=(nx, ny, nz)` and `value`; the direction is normalized and the value
+rescaled with it (`coefficients=` is a synonym of `direction=`). The values
+`u`, `v` and `w` are shorthands for the axis directions and can be combined at
+one point.
+
+```python
+Constraint(x=1000.0, y=200.0, z=100.0, direction=(0.8, 0.6, 0.0), value=8.5)
+```
+
+Constraints are deterministic point observations. If constraining turbulence
+fluctuations, subtract the mean-wind contribution from measured LOS velocities
+first (`value = V_los - n . U_mean`). A LOS constraint fixes only the beam
+projection, not `u`, `v` and `w` individually, so beams that are not aligned
+with the mean wind add more information. Noisy LiDAR measurements should be
+quality-filtered and averaged before using them as hard constraints. Non-finite
+values, a zero direction, a `corr_thres` below zero and a compression target
+outside `[0, 1)` raise a `ValueError`.
 
 An executable CSV-based example with sample data is available in
 [`examples/example_06_lidar_los_constraints.py`](../../examples/example_06_lidar_los_constraints.py)
@@ -120,7 +128,15 @@ a periodic axis the returned box is the full period. For an aperiodic axis the
 constraint holds on the extended field before it is cropped, so only
 constraints on grid nodes are guaranteed to hold in the cropped output.
 
-Constraints may lie anywhere in the box, but constraints on grid nodes are
+The grid has `N` nodes at `x = i L/N` for `i = 0 ... N-1` (the box is the half-open
+interval `[0, L)`, which differs from the inclusive `L/(N-1)` spacing of earlier
+versions). Constraints may lie anywhere from the first to the last grid node,
+`[0, (N-1) L/N]`, on periodic and aperiodic axes alike. Positions in the gap
+between the last node and the period are rejected rather than wrapped around.
+A periodic z axis needs an even `Nz` (odd values are rejected; aperiodic axes
+have no such restriction).
+
+Constraints on grid nodes are
 treated exactly and cheaply: they are applied with one FFT per realization, so
 tens of thousands of them are practical (see
 [`examples/example_07_many_constraints.py`](../../examples/example_07_many_constraints.py)).
@@ -166,4 +182,4 @@ The matrix `A` describes how the correction of one constraint changes what every
 
 The stencil stores the six unique velocity-component covariance responses (UU, UV, UW, VV, VW, WW) on the retained part of the spectrum. During generation, each constraint contributes its direction times its weight, phase-shifted to its position. The sum is multiplied by the responses, which corrects U, V and W together, and transformed back with an inverse FFT.
 
-Spectral compression reduces storage and the cost of the correction, at the price of removing the smallest scales from the correction (the constraints still hold). The compression that is reported by `spectral_compression` is the fraction of the spectrum that was actually discarded, which can be lower than the requested target.
+Spectral compression reduces storage and the cost of the correction, at the price of removing the smallest scales from the correction (the constraints still hold). The target applies to the support of the UU kernel; the six kernels share one window, which is the union of their supports, so the achieved compression is lower than requested (and zero when the spectrum is broad). `benchmark["spectral_compression"]` of the built stencil reports the fraction of the spectrum that was actually discarded.
