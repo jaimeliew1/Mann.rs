@@ -9,6 +9,7 @@ import toml
 from pydantic import (
     BaseModel,
     Field,
+    NonNegativeInt,
     PositiveFloat,
     PositiveInt,
     ValidationError,
@@ -41,11 +42,16 @@ class Stencil(BaseModel, extra="allow"):
         self,
         constraints: list[Constraint],
         spectral_compression_target: float = 0.8,
-        corr_thres: float = 0.0001,
+        corr_thres: float = 0.0,
+        refinement_iterations: int = 5,
     ) -> Stencil:
         """
         Apply constraints to the stencil.
         Returns a ConstrainedStencil object.
+
+        With the default `corr_thres=0.0` the constraints are met exactly. Singular
+        constraint sets (duplicates, linearly dependent or too many for the retained
+        spectrum) raise a ValueError when the stencil is built.
         """
         return Stencil(
             stencil_spec=self.stencil_spec,
@@ -53,6 +59,7 @@ class Stencil(BaseModel, extra="allow"):
                 constraints=constraints,
                 spectral_compression_target=spectral_compression_target,
                 corr_thres=corr_thres,
+                refinement_iterations=refinement_iterations,
             ),
         )
 
@@ -104,6 +111,7 @@ class Stencil(BaseModel, extra="allow"):
                 parallel,
                 corr_thres=self.constraint_spec.corr_thres,
                 spectral_compression_target=self.constraint_spec.spectral_compression_target,
+                refinement_iterations=self.constraint_spec.refinement_iterations,
                 sinc_thres=self.stencil_spec.sinc_thres,
             )
             benchmark["sparsity"] = stencil.sparsity()
@@ -155,6 +163,20 @@ class StencilInstance:
             "spectral_compression"
         )
         self.stencil_time: Union[float, None] = benchmark.get("stencil_time")
+
+    def constraint_errors(
+        self, ae: float, seed: int, parallel: bool = True
+    ) -> np.ndarray:
+        """
+        Remaining error `value - observed` of every constraint (one per observation,
+        in the order of the constraints, with the observation direction normalized to
+        a unit vector) in the field that `turbulence(ae, seed)` returns. Observations are
+        evaluated on the Fourier series of the extended field, so they also cover
+        constraints between grid nodes. Use it to study `refinement_iterations`.
+        """
+        if not self.params.constrained:
+            raise RuntimeError("Only a constrained stencil has constraint errors.")
+        return self.stencil.constraint_errors(float(ae), int(seed), parallel)
 
     def get_axes(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """
@@ -231,8 +253,18 @@ class ConstraintSpec(BaseModel, extra="allow"):
     """List of velocity constraints at certain positions in 3D space."""
     spectral_compression_target: float = 0.8
     """Desired compression ratio for the constraint impulse response."""
-    corr_thres: float = 0.0001
-    """Threshold for sparsifying the constraint correlation matrix."""
+    corr_thres: float = 0.0
+    """Constraint matrix entries with an absolute value at or below this threshold
+    are dropped to solve a sparse, inexact system. The default of 0 solves the exact
+    dense system, which is usually faster for correlated turbulence."""
+    refinement_iterations: NonNegativeInt = 5
+    """Refinement passes per turbulence box for constraints that are not on grid nodes.
+    The constraint matrix of such constraints is interpolated, which is cheap but
+    approximate. Each pass measures the remaining constraint error exactly and solves
+    for it, which reduces the error at a cost of one correction per pass. 0 is plain
+    interpolation. Constraints on grid nodes are exact and ignore this setting. Dense
+    sets of constraints between grid nodes (spacing below the length scale) converge
+    slowly or not at all; check `StencilInstance.constraint_errors`."""
 
 
 class Constraint(BaseModel, extra="allow"):

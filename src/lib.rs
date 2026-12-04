@@ -11,6 +11,7 @@ mod tests;
 mod utilities;
 mod unconstrained;
 mod constrained;
+mod constraint_system;
 mod spectral_impulse;
 
 

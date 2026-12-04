@@ -4,7 +4,6 @@ from mannrs.CLI import CLI
 import toml
 import pytest
 import numpy as np
-from scipy.interpolate import RegularGridInterpolator
 
 
 # Test parameters
@@ -369,12 +368,29 @@ def test_constraint_requires_valid_observation():
         )
 
 
+def fourier_evaluate(field, spacing, point):
+    """Evaluates the Fourier series of a periodic real field at an arbitrary
+    point. The Nyquist mode of an even-length axis is split as a cosine."""
+    coefficients = np.fft.fftn(field)
+    factors = []
+    for n, dx, x in zip(field.shape, spacing, point):
+        mode = np.fft.fftfreq(n, 1 / n)
+        angle = 2 * np.pi * mode * x / (n * dx)
+        phase = np.exp(1j * angle)
+        if n % 2 == 0:
+            phase[n // 2] = np.cos(angle[n // 2])
+        factors.append(phase)
+    series = np.einsum("ijk,i,j,k->", coefficients, *factors)
+    return series.real / field.size
+
+
 def test_off_grid_constraint_observation_is_preserved():
+    spacing = (params["Lx"] / params["Nx"], params["Ly"] / params["Ny"], params["Lz"] / params["Nz"])
     point = (106.25, 106.25, 106.25)
     coefficients = (0.8, 0.48, 0.36)
     target = 0.7
     stencil = (
-        Stencil(**params, parallel=False)
+        Stencil(**params, aperiodic_y=False, aperiodic_z=False)
         .constrain(
             [
                 Constraint(
@@ -391,16 +407,65 @@ def test_off_grid_constraint_observation_is_preserved():
         .build()
     )
     wind = stencil.turbulence(ae, seed)
-    interpolators = [
-        RegularGridInterpolator((wind.x, wind.y, wind.z), component, bounds_error=True)
-        for component in (wind.U, wind.V, wind.W)
-    ]
     observed = sum(
-        coefficient * interpolator([point])[0]
-        for coefficient, interpolator in zip(coefficients, interpolators)
+        coefficient * fourier_evaluate(component, spacing, point)
+        for coefficient, component in zip(coefficients, (wind.U, wind.V, wind.W))
     )
 
     assert observed == pytest.approx(target, abs=1e-4)
+
+
+def test_duplicate_constraints_raise_value_error():
+    duplicate = Constraint(x=50, y=100, z=100, u=0.5)
+    with pytest.raises(ValueError, match="singular"):
+        Stencil(**params).constrain([duplicate, duplicate]).build()
+
+
+def test_default_solve_is_exact_for_many_grid_constraints():
+    step = params["Lx"] / params["Nx"]
+    rng = np.random.default_rng(3)
+    nodes = rng.choice(params["Nx"] ** 3, size=300, replace=False)
+    index = np.unravel_index(nodes, (params["Nx"],) * 3)
+    values = rng.normal(0, 1.0, size=300)
+    constraints = [
+        Constraint(x=i * step, y=j * step, z=k * step, u=float(value))
+        for i, j, k, value in zip(*index, values)
+    ]
+    wind = Stencil(**params).constrain(constraints).build().turbulence(ae, seed)
+
+    assert np.allclose(wind.U[index], values, atol=1e-4)
+    for component in (wind.U, wind.V, wind.W):
+        assert np.isfinite(component).all()
+        assert np.abs(component).max() < 10 * max(component.std(), 1.0)
+
+
+def test_refinement_reduces_errors_of_constraints_between_grid_nodes():
+    lengths = {"L": 30.0, "gamma": 3.9, "Lx": 1000, "Ly": 1000, "Lz": 1000}
+    shape = {"Nx": 128, "Ny": 64, "Nz": 64}
+    side = np.linspace(0, 1000, 20, endpoint=False) * 0.97
+    rng = np.random.default_rng(1)
+    constraints = [
+        Constraint(x=500, y=y, z=z, u=float(rng.normal(0, 2)))
+        for y in side
+        for z in side
+    ]
+
+    def worst_error(iterations):
+        instance = (
+            Stencil(**lengths, **shape)
+            .constrain(constraints, refinement_iterations=iterations)
+            .build()
+        )
+        return np.abs(instance.constraint_errors(0.05, 1)).max()
+
+    plain, refined = worst_error(0), worst_error(5)
+    assert plain > 1e-2
+    assert refined < 1e-3
+
+
+def test_constraint_errors_require_a_constrained_stencil():
+    with pytest.raises(RuntimeError):
+        Stencil(**params).build().constraint_errors(ae, seed)
 
 
 # ===== Constraint Class Tests =====

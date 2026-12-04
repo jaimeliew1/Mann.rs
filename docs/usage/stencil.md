@@ -112,6 +112,45 @@ An executable CSV-based example with sample data is available in
 [`examples/example_06_lidar_los_constraints.py`](../../examples/example_06_lidar_los_constraints.py)
 and [`examples/lidar_los_sample.csv`](../../examples/lidar_los_sample.csv).
 
+### Constraint positions, exactness and cost
+
+A constraint fixes the value of the continuous Fourier series of the generated
+field at its position, not a trilinear interpolation of the returned grid. For
+a periodic axis the returned box is the full period. For an aperiodic axis the
+constraint holds on the extended field before it is cropped, so only
+constraints on grid nodes are guaranteed to hold in the cropped output.
+
+Constraints may lie anywhere in the box, but constraints on grid nodes are
+treated exactly and cheaply: they are applied with one FFT per realization, so
+tens of thousands of them are practical (see
+[`examples/example_07_many_constraints.py`](../../examples/example_07_many_constraints.py)).
+For constraints between grid nodes the constraint matrix is built by
+interpolating a table of the response versus separation, which is cheap but
+approximate. Each realization therefore refines the weights
+`refinement_iterations` times (default 5): a pass measures the remaining
+constraint error exactly and solves for it. Zero passes is plain interpolation.
+
+How well this converges depends on how densely the constraints are packed
+relative to the length scale `L` (box 128x64x64, `L = 30 m`, scattered between grid nodes, max error in m/s):
+
+| spacing between constraints | 0 passes | 3 passes | 5 passes | 8 passes |
+|---|---|---|---|---|
+| ~33 m (900 constraints) | 0.21 | 2.5e-4 | 5e-6 | 2e-6 |
+| ~25 m (1 600) | 1.7 | 0.23 | 0.077 | 0.020 |
+| ~16 m (3 600) | 1.6 | does not converge | | |
+
+Use `StencilInstance.constraint_errors(ae, seed)` to check the remaining error of
+a set of constraints. Constraints that are dense relative to `L` and not on grid
+nodes do not converge; moving them onto grid nodes makes them exact and fast.
+
+The matrix is stored densely (about 8 bytes per entry: 40 000 constraints take
+about 7 GB) and factorized once, and singular systems (duplicate or linearly
+dependent constraints, or too few retained spectral modes) raise a
+`ValueError`. A positive `corr_thres` drops small matrix entries and solves
+the sparse system instead. This is usually *not* cheaper, because turbulence is
+correlated over long distances and the factorization fills in, and it leaves a
+residual.
+
 # Technical Description of the Stencil
 ## Unconstrained Stencil
 The unconstrained stencil contains a 5-dimensional array that stores the spectral tensor decompositions for all wavenumbers in 3D space. This array encodes the complete statistical structure of the Mann turbulence model, including the energy distribution across different scales and the correlations between velocity components. Once computed, this spectral information can be combined with random phases to generate multiple independent turbulent realizations.
@@ -119,20 +158,12 @@ The unconstrained stencil contains a 5-dimensional array that stores the spectra
 ## Constrained Stencil
 The constrained stencil includes additional precomputed data structures to efficiently handle velocity constraints:
 
-1. **LU-Factorized Correlation Matrix**
+1. **Factorized Constraint Matrix**
 
-This contains the decomposed correlation matrix between all constraint positions. The LU factorization enables fast solution of the linear system that determines constraint weights for each turbulent realization, avoiding expensive matrix inversions during generation.
+The matrix `A` describes how the correction of one constraint changes what every other constraint observes. It is built from the same compressed spectral kernels that are used to correct the field, so the constraints hold for any compression level (exactly for constraints on grid nodes, and up to the interpolation and refinement described above for the others). Its Cholesky factorization (LU when sparsified) is computed once and gives the constraint weights of every realization with a cheap solve.
 
 2. **Compressed Spectral Covariance Responses**
 
-The stencil stores the nine ordered velocity-component covariance responses.
-During generation, the response for each requested linear observation is formed
-from its U, V, and W coefficients. The responses are:
+The stencil stores the six unique velocity-component covariance responses (UU, UV, UW, VV, VW, WW) on the retained part of the spectrum. During generation, each constraint contributes its direction times its weight, phase-shifted to its position. The sum is multiplied by the responses, which corrects U, V and W together, and transformed back with an inverse FFT.
 
-- Phase-shifted to match each constraint's spatial position
-
-- Scaled by the computed constraint weights
-
-- Summed together using parallel processing to create the constraint contribution
-
-The spectral compression reduces storage requirements while maintaining accuracy. High compression ratios (typically ~95%) can be achieved with negligible impact on the final results, making constrained generation both memory-efficient and fast.
+Spectral compression reduces storage and the cost of the correction, at the price of removing the smallest scales from the correction (the constraints still hold). The compression that is reported by `spectral_compression` is the fraction of the spectrum that was actually discarded, which can be lower than the requested target.

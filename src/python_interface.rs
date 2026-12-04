@@ -83,6 +83,7 @@ impl RustStencil {
         constraints: PyReadonlyArray2<'py, f32>,
         corr_thres: f32,
         spectral_compression_target: f64,
+        refinement_iterations: usize,
     ) -> PyResult<RustConstrainedStencil> {
         let constraints_new = parse_wind_constraints(constraints)?;
         let stencil = ConstrainedStencil::try_new_with_observations(
@@ -90,6 +91,7 @@ impl RustStencil {
             constraints_new,
             corr_thres,
             spectral_compression_target,
+            refinement_iterations,
         )
         .map_err(PyValueError::new_err)?;
         Ok(RustConstrainedStencil { stencil })
@@ -223,6 +225,7 @@ impl RustConstrainedStencil {
         parallel: bool,
         corr_thres: f32,
         spectral_compression_target: f64,
+        refinement_iterations: usize,
         sinc_thres: f32,
     ) -> PyResult<Self> {
         let constraints_new = parse_wind_constraints(constraints)?;
@@ -245,6 +248,7 @@ impl RustConstrainedStencil {
             constraints_new,
             corr_thres,
             spectral_compression_target,
+            refinement_iterations,
         )
         .map_err(PyValueError::new_err)?;
         Ok(RustConstrainedStencil { stencil })
@@ -263,6 +267,16 @@ impl RustConstrainedStencil {
     ) {
         let (U, V, W) = self.stencil.turbulate(ae, seed, parallel);
         (U.to_pyarray(py), V.to_pyarray(py), W.to_pyarray(py))
+    }
+
+    fn constraint_errors<'py>(
+        &self,
+        py: Python<'py>,
+        ae: f32,
+        seed: u64,
+        parallel: bool,
+    ) -> Bound<'py, PyArray1<f64>> {
+        PyArray1::from_vec(py, self.stencil.constraint_errors(ae, seed, parallel))
     }
 
     fn get_axes<'py>(
