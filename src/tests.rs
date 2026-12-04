@@ -705,14 +705,14 @@ mod generation_baseline {
             let field = Array3::from_shape_fn((nx, ny, nz), |(i, j, k)| {
                 ((i * 31 + j * 17 + k * 7) % 13) as f32 - 6.0 + 0.1 * i as f32
             });
-            let serial = utilities::rfft3d(&mut field.clone());
-            let parallel = utilities::rfft3d_par(&mut field.clone());
+            let serial = utilities::Execution::Serial.rfft3d(&mut field.clone());
+            let parallel = utilities::Execution::Parallel.rfft3d(&mut field.clone());
             assert_eq!(serial.dim(), (nx, ny, nz / 2 + 1));
             for (a, b) in serial.iter().zip(parallel.iter()) {
                 assert!((a - b).norm() < 1e-4);
             }
             let back = utilities::irfft3d(&mut serial.clone());
-            let back_par = utilities::irfft3d_par(&mut serial.clone());
+            let back_par = utilities::Execution::Parallel.irfft3d(&mut serial.clone());
             for ((a, b), c) in field.iter().zip(back.iter()).zip(back_par.iter()) {
                 assert!((a - b).abs() < 1e-4 && (a - c).abs() < 1e-4);
             }

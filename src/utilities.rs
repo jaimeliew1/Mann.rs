@@ -39,80 +39,88 @@ pub fn fftfreq(N: usize, dx: f32) -> Array1<f32> {
     df * concatenate![Axis(0), f1, f2]
 }
 
-pub fn rfft3d_par(input: &mut Array3<f32>) -> Array3<Complex32> {
-    let (nx, ny, nz) = input.dim();
-    let mut vhat: Array3<Complex32> = Array3::zeros((nx, ny, nz / 2 + 1));
-
-    let mut handler: R2cFftHandler<f32> = R2cFftHandler::new(nz);
-    ndfft_r2c_par(input, &mut vhat, &mut handler, 2);
-
-    let mut vhat2: Array3<Complex32> = Array3::zeros((nx, ny, nz / 2 + 1));
-    let mut handler: FftHandler<f32> = FftHandler::new(nx);
-
-    ndfft_par(&mut vhat, &mut vhat2, &mut handler, 0);
-
-    let mut vhat3: Array3<Complex32> = Array3::zeros((nx, ny, nz / 2 + 1));
-    let mut handler: FftHandler<f32> = FftHandler::new(ny);
-
-    ndfft_par(&mut vhat2, &mut vhat3, &mut handler, 1);
-
-    vhat3
+/// Whether the stencil, spectrum-generation and 3D real FFT loops run on the
+/// Rayon pool. `Serial` does not make every routine single-threaded: constraint
+/// residuals, correction slabs and direct observations are always parallel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Execution {
+    Serial,
+    Parallel,
 }
-pub fn irfft3d_par(input: &mut Array3<Complex32>) -> Array3<f32> {
-    let (nx, ny, _nz) = input.dim();
-    let nz = (_nz - 1) * 2;
 
-    let mut handler: FftHandler<f32> = FftHandler::new(nx);
-    let mut vhat2: Array3<Complex32> = Array3::zeros((nx, ny, _nz));
-    ndifft_par(input, &mut vhat2, &mut handler, 0);
-
-    let mut handler: FftHandler<f32> = FftHandler::new(ny);
-    let mut vhat: Array3<Complex32> = Array3::zeros((nx, ny, _nz));
-    ndifft_par(&mut vhat2, &mut vhat, &mut handler, 1);
-
-    let mut output: Array3<f32> = Array3::zeros((nx, ny, nz));
-    let mut handler: R2cFftHandler<f32> = R2cFftHandler::new(nz);
-    ndifft_r2c_par(&mut vhat, &mut output, &mut handler, 2);
-
-    output
+impl From<bool> for Execution {
+    fn from(parallel: bool) -> Self {
+        if parallel {
+            Execution::Parallel
+        } else {
+            Execution::Serial
+        }
+    }
 }
-pub fn rfft3d(input: &mut Array3<f32>) -> Array3<Complex32> {
-    let (nx, ny, nz) = input.dim();
-    let mut vhat: Array3<Complex32> = Array3::zeros((nx, ny, nz / 2 + 1));
 
-    let mut handler: R2cFftHandler<f32> = R2cFftHandler::new(nz);
-    ndfft_r2c(input, &mut vhat, &mut handler, 2);
+impl Execution {
+    /// 3D real-to-complex FFT: a real `(nx, ny, nz)` field to the half spectrum
+    /// `(nx, ny, nz / 2 + 1)` (the half is along the last axis).
+    pub fn rfft3d(self, input: &mut Array3<f32>) -> Array3<Complex32> {
+        let (nx, ny, nz) = input.dim();
+        let mut vhat: Array3<Complex32> = Array3::zeros((nx, ny, nz / 2 + 1));
+        let mut handler: R2cFftHandler<f32> = R2cFftHandler::new(nz);
+        match self {
+            Execution::Serial => ndfft_r2c(input, &mut vhat, &mut handler, 2),
+            Execution::Parallel => ndfft_r2c_par(input, &mut vhat, &mut handler, 2),
+        }
 
-    let mut vhat2: Array3<Complex32> = Array3::zeros((nx, ny, nz / 2 + 1));
-    let mut handler: FftHandler<f32> = FftHandler::new(nx);
+        let mut vhat2: Array3<Complex32> = Array3::zeros((nx, ny, nz / 2 + 1));
+        let mut handler: FftHandler<f32> = FftHandler::new(nx);
+        match self {
+            Execution::Serial => ndfft(&mut vhat, &mut vhat2, &mut handler, 0),
+            Execution::Parallel => ndfft_par(&mut vhat, &mut vhat2, &mut handler, 0),
+        }
 
-    ndfft(&mut vhat, &mut vhat2, &mut handler, 0);
+        let mut vhat3: Array3<Complex32> = Array3::zeros((nx, ny, nz / 2 + 1));
+        let mut handler: FftHandler<f32> = FftHandler::new(ny);
+        match self {
+            Execution::Serial => ndfft(&mut vhat2, &mut vhat3, &mut handler, 1),
+            Execution::Parallel => ndfft_par(&mut vhat2, &mut vhat3, &mut handler, 1),
+        }
+        vhat3
+    }
 
-    let mut vhat3: Array3<Complex32> = Array3::zeros((nx, ny, nz / 2 + 1));
-    let mut handler: FftHandler<f32> = FftHandler::new(ny);
+    /// Inverse of `rfft3d`: the half spectrum `(nx, ny, nz / 2 + 1)` to a real
+    /// field of even length `nz` along the last axis, with the `1 / N` scaling.
+    pub fn irfft3d(self, input: &mut Array3<Complex32>) -> Array3<f32> {
+        let (nx, ny, nzh) = input.dim();
+        let nz = (nzh - 1) * 2;
 
-    ndfft(&mut vhat2, &mut vhat3, &mut handler, 1);
+        let mut handler: FftHandler<f32> = FftHandler::new(nx);
+        let mut vhat2: Array3<Complex32> = Array3::zeros((nx, ny, nzh));
+        match self {
+            Execution::Serial => ndifft(input, &mut vhat2, &mut handler, 0),
+            Execution::Parallel => ndifft_par(input, &mut vhat2, &mut handler, 0),
+        }
 
-    vhat3
+        let mut handler: FftHandler<f32> = FftHandler::new(ny);
+        let mut vhat: Array3<Complex32> = Array3::zeros((nx, ny, nzh));
+        match self {
+            Execution::Serial => ndifft(&mut vhat2, &mut vhat, &mut handler, 1),
+            Execution::Parallel => ndifft_par(&mut vhat2, &mut vhat, &mut handler, 1),
+        }
+
+        let mut output: Array3<f32> = Array3::zeros((nx, ny, nz));
+        let mut handler: R2cFftHandler<f32> = R2cFftHandler::new(nz);
+        match self {
+            Execution::Serial => ndifft_r2c(&mut vhat, &mut output, &mut handler, 2),
+            Execution::Parallel => ndifft_r2c_par(&mut vhat, &mut output, &mut handler, 2),
+        }
+        output
+    }
 }
+
+/// Serial `Execution::irfft3d`.
 pub fn irfft3d(input: &mut Array3<Complex32>) -> Array3<f32> {
-    let (nx, ny, _nz) = input.dim();
-    let nz = (_nz - 1) * 2;
-
-    let mut handler: FftHandler<f32> = FftHandler::new(nx);
-    let mut vhat2: Array3<Complex32> = Array3::zeros((nx, ny, _nz));
-    ndifft(input, &mut vhat2, &mut handler, 0);
-
-    let mut handler: FftHandler<f32> = FftHandler::new(ny);
-    let mut vhat: Array3<Complex32> = Array3::zeros((nx, ny, _nz));
-    ndifft(&mut vhat2, &mut vhat, &mut handler, 1);
-
-    let mut output: Array3<f32> = Array3::zeros((nx, ny, nz));
-    let mut handler: R2cFftHandler<f32> = R2cFftHandler::new(nz);
-    ndifft_r2c(&mut vhat, &mut output, &mut handler, 2);
-
-    output
+    Execution::Serial.irfft3d(input)
 }
+
 /// Spectral factor `exp(+2 pi i m u / N)` of signed mode `m` along an axis of
 /// `N` samples, for a position `u` in grid units (`x / dx`).
 ///

@@ -1,7 +1,7 @@
 use crate::spectral_impulse::SpectralImpulseResponse;
 use crate::tensors::Tensors::{Sheared, ShearedSinc, TensorGenerator};
 use crate::utilities::{
-    complex_random_gaussian, fftfreq, freq_components, irfft3d, irfft3d_par, rfftfreq,
+    complex_random_gaussian, fftfreq, freq_components, irfft3d, rfftfreq, Execution,
 };
 use ndrustfft::Complex;
 use numpy::Complex32;
@@ -78,24 +78,41 @@ impl StencilParams {
         (kxs, kys, kzs)
     }
 
+    /// Shape of the extended grid: aperiodic x and y axes use `2 N - 1` points
+    /// and an aperiodic z axis `2 N`.
+    pub fn extended_shape(&self) -> [usize; 3] {
+        [
+            if self.aperiodic_x {
+                2 * self.Nx - 1
+            } else {
+                self.Nx
+            },
+            if self.aperiodic_y {
+                2 * self.Ny - 1
+            } else {
+                self.Ny
+            },
+            if self.aperiodic_z {
+                2 * self.Nz
+            } else {
+                self.Nz
+            },
+        ]
+    }
+
+    /// Lengths of the extended grid, which keep the grid spacing.
+    pub fn extended_lengths(&self) -> [f32; 3] {
+        let [nx, ny, nz] = self.extended_shape();
+        [
+            nx as f32 * self.Lx / self.Nx as f32,
+            ny as f32 * self.Ly / self.Ny as f32,
+            nz as f32 * self.Lz / self.Nz as f32,
+        ]
+    }
+
     pub fn aperiodic_linear_wave_numbers(&self) -> (Array1<f32>, Array1<f32>, Array1<f32>) {
         // Use the physical grid spacing for the aperiodic extension.
-        let Nx: usize = if self.aperiodic_x {
-            2 * self.Nx - 1
-        } else {
-            self.Nx
-        };
-        let Ny: usize = if self.aperiodic_y {
-            2 * self.Ny - 1
-        } else {
-            self.Ny
-        };
-        let Nz: usize = if self.aperiodic_z {
-            2 * self.Nz
-        } else {
-            self.Nz
-        };
-
+        let [Nx, Ny, Nz] = self.extended_shape();
         let kxs: Array1<f32> = fftfreq(Nx, self.Lx / self.Nx as f32);
         let kys: Array1<f32> = fftfreq(Ny, self.Ly / self.Ny as f32);
         let kzs: Array1<f32> = rfftfreq(Nz, self.Lz / self.Nz as f32);
@@ -179,12 +196,7 @@ impl Stencil {
             aperiodic_z: aperiodic_z,
         };
         p.validate()?;
-        let stencil: Array5<f32>;
-        if parallel {
-            stencil = stencilate_sinc_par(&p, sinc_thres);
-        } else {
-            stencil = stencilate_sinc(&p, sinc_thres);
-        }
+        let stencil = stencilate(&p, sinc_thres, parallel.into());
         Ok(Stencil {
             p: p,
             stencil: stencil,
@@ -197,20 +209,10 @@ impl Stencil {
         seed: u64,
         parallel: bool,
     ) -> (Array3<f32>, Array3<f32>, Array3<f32>) {
-        let (U, V, W): (Array3<f32>, Array3<f32>, Array3<f32>);
-        if parallel {
-            (U, V, W) = turbulate_par(&self.stencil.view(), ae, seed, &self.p);
-        } else {
-            (U, V, W) = turbulate(&self.stencil.view(), ae, seed, &self.p);
-        }
-        (
-            U.slice(s![..self.p.Nx, ..self.p.Ny, ..self.p.Nz])
-                .to_owned(),
-            V.slice(s![..self.p.Nx, ..self.p.Ny, ..self.p.Nz])
-                .to_owned(),
-            W.slice(s![..self.p.Nx, ..self.p.Ny, ..self.p.Nz])
-                .to_owned(),
-        )
+        let p = &self.p;
+        let [U, V, W] = turbulate(&self.stencil.view(), ae, seed, p, parallel.into())
+            .map(|field| field.slice(s![..p.Nx, ..p.Ny, ..p.Nz]).to_owned());
+        (U, V, W)
     }
     pub fn partial_turbulate(
         &self,
@@ -218,12 +220,8 @@ impl Stencil {
         seed: u64,
         parallel: bool,
     ) -> (Array3<Complex32>, Array3<Complex32>, Array3<Complex32>) {
-        let (U_f, V_f, W_f): (Array3<Complex32>, Array3<Complex32>, Array3<Complex32>);
-        if parallel {
-            (U_f, V_f, W_f) = partial_turbulate_par(&self.stencil.view(), ae, seed, &self.p);
-        } else {
-            (U_f, V_f, W_f) = partial_turbulate(&self.stencil.view(), ae, seed, &self.p);
-        }
+        let [U_f, V_f, W_f] =
+            partial_turbulate(&self.stencil.view(), ae, seed, &self.p, parallel.into());
         (U_f, V_f, W_f)
     }
 
@@ -235,21 +233,7 @@ impl Stencil {
         Array3<Complex32>,
         Array3<Complex32>,
     ) {
-        let Nx: usize = if self.p.aperiodic_x {
-            2 * self.p.Nx - 1
-        } else {
-            self.p.Nx
-        };
-        let Ny: usize = if self.p.aperiodic_y {
-            2 * self.p.Ny - 1
-        } else {
-            self.p.Ny
-        };
-        let Nz: usize = if self.p.aperiodic_z {
-            2 * self.p.Nz
-        } else {
-            self.p.Nz
-        };
+        let [Nx, Ny, Nz] = self.p.extended_shape();
 
         let mut Ruu_f: Array3<Complex32> = Array3::zeros((Nx, Ny, Nz / 2 + 1));
         let mut Rvv_f: Array3<Complex32> = Array3::zeros((Nx, Ny, Nz / 2 + 1));
@@ -430,265 +414,128 @@ impl Stencil {
     }
 }
 
-pub fn stencilate_par(p: StencilParams) -> Array5<f32> {
-    let Nx: usize = if p.aperiodic_x { 2 * p.Nx - 1 } else { p.Nx };
-    let Ny: usize = if p.aperiodic_y { 2 * p.Ny - 1 } else { p.Ny };
-    let Nz: usize = if p.aperiodic_z { 2 * p.Nz } else { p.Nz };
-
-    let Lx = Nx as f32 * p.Lx / p.Nx as f32;
-    let Ly = Ny as f32 * p.Ly / p.Ny as f32;
-    let Lz = Nz as f32 * p.Lz / p.Nz as f32;
-
-    let mut stencil: Array5<f32> = Array5::zeros((Nx, Ny, Nz / 2 + 1, 3, 3));
-    let (Kx, Ky, Kz): (Array1<f32>, Array1<f32>, Array1<f32>) =
-        freq_components(Lx, Ly, Lz, Nx, Ny, Nz);
-    let tensor_gen = Sheared::from_params(1.0, p.L, p.gamma);
-    stencil
-        .outer_iter_mut()
-        .into_par_iter()
-        .enumerate()
-        .for_each(|(i, mut slice)| {
-            for (j, mut column) in slice.outer_iter_mut().enumerate() {
-                for (k, mut component) in column.outer_iter_mut().enumerate() {
-                    let K = &[Kx[i], Ky[j], Kz[k]];
-                    component.assign(&tensor_gen.decomp(K));
-                }
+/// Fills the stencil with the decomposition `tensor(K)` of every wavenumber of
+/// the extended grid. Only the iteration over the outer axis depends on
+/// `execution`.
+fn fill_stencil<F>(
+    stencil: &mut Array5<f32>,
+    wave_numbers: (&Array1<f32>, &Array1<f32>, &Array1<f32>),
+    execution: Execution,
+    tensor: F,
+) where
+    F: Fn(&[f32; 3]) -> Array2<f32> + Sync,
+{
+    let (kx, ky, kz) = wave_numbers;
+    let fill_slab = |(i, mut slice): (usize, ArrayViewMut4<f32>)| {
+        for (j, mut column) in slice.outer_iter_mut().enumerate() {
+            for (k, mut component) in column.outer_iter_mut().enumerate() {
+                component.assign(&tensor(&[kx[i], ky[j], kz[k]]));
             }
-        });
+        }
+    };
+    match execution {
+        Execution::Serial => stencil.outer_iter_mut().enumerate().for_each(fill_slab),
+        Execution::Parallel => stencil
+            .outer_iter_mut()
+            .into_par_iter()
+            .enumerate()
+            .for_each(fill_slab),
+    }
+}
+
+/// The stencil of tensor decompositions on the extended grid. Wavenumbers with
+/// `|K|^2 < sinc_thres / L` use the sinc-corrected tensor.
+fn stencilate(p: &StencilParams, sinc_thres: f32, execution: Execution) -> Array5<f32> {
+    let [nx, ny, nz] = p.extended_shape();
+    let [lx, ly, lz] = p.extended_lengths();
+
+    let mut stencil: Array5<f32> = Array5::zeros((nx, ny, nz / 2 + 1, 3, 3));
+    let (kx, ky, kz) = freq_components(lx, ly, lz, nx, ny, nz);
+    let tensor_gen_sinc = ShearedSinc::from_params(1.0, p.L, p.gamma, ly, lz, 1.0, 2);
+    let tensor_gen = Sheared::from_params(1.0, p.L, p.gamma);
+
+    fill_stencil(&mut stencil, (&kx, &ky, &kz), execution, |k| {
+        let norm = k.iter().fold(0.0, |acc, &x| acc + x * x);
+        if norm < sinc_thres / p.L {
+            tensor_gen_sinc.decomp(k)
+        } else {
+            tensor_gen.decomp(k)
+        }
+    });
     stencil
 }
 
-pub fn stencilate_sinc_par(p: &StencilParams, sinc_thres: f32) -> Array5<f32> {
-    let Nx: usize = if p.aperiodic_x { 2 * p.Nx - 1 } else { p.Nx };
-    let Ny: usize = if p.aperiodic_y { 2 * p.Ny - 1 } else { p.Ny };
-    let Nz: usize = if p.aperiodic_z { 2 * p.Nz } else { p.Nz };
-
-    let Lx = Nx as f32 * p.Lx / p.Nx as f32;
-    let Ly = Ny as f32 * p.Ly / p.Ny as f32;
-    let Lz = Nz as f32 * p.Lz / p.Nz as f32;
-
-    let mut stencil: Array5<f32> = Array5::zeros((Nx, Ny, Nz / 2 + 1, 3, 3));
-    let (Kx, Ky, Kz): (Array1<f32>, Array1<f32>, Array1<f32>) =
-        freq_components(Lx, Ly, Lz, Nx, Ny, Nz);
-    let tensor_gen_sinc = ShearedSinc::from_params(1.0, p.L, p.gamma, Ly, Lz, 1.0, 2);
-    let tensor_gen = Sheared::from_params(1.0, p.L, p.gamma);
-
-    stencil
-        .outer_iter_mut()
-        .into_par_iter()
-        .enumerate()
-        .for_each(|(i, mut slice)| {
-            for (j, mut column) in slice.outer_iter_mut().enumerate() {
-                for (k, mut component) in column.outer_iter_mut().enumerate() {
-                    let K = &[Kx[i], Ky[j], Kz[k]];
-                    let norm = K.iter().fold(0.0, |acc, &x| acc + x * x);
-                    if norm < sinc_thres / p.L {
-                        component.assign(&tensor_gen_sinc.decomp(K));
-                    } else {
-                        component.assign(&tensor_gen.decomp(K));
-                    }
-                }
-            }
-        });
-    stencil
-}
-
-pub fn partial_turbulate_par(
+/// The spectra `scale * D n` of the three velocity components on the extended
+/// half spectrum, for unit complex Gaussian `n`, without the inverse
+/// transform. The origin is zero. Only the iteration over the two outer axes
+/// depends on `execution`.
+fn partial_turbulate(
     stencil: &ArrayView5<f32>,
     ae: f32,
     seed: u64,
     p: &StencilParams,
-) -> (Array3<Complex32>, Array3<Complex32>, Array3<Complex32>) {
-    let Nx: usize = if p.aperiodic_x { 2 * p.Nx - 1 } else { p.Nx };
-    let Ny: usize = if p.aperiodic_y { 2 * p.Ny - 1 } else { p.Ny };
-    let Nz: usize = if p.aperiodic_z { 2 * p.Nz } else { p.Nz };
-
-    let Lx = Nx as f32 * p.Lx / p.Nx as f32;
-    let Ly = Ny as f32 * p.Ly / p.Ny as f32;
-    let Lz = Nz as f32 * p.Lz / p.Nz as f32;
+    execution: Execution,
+) -> [Array3<Complex32>; 3] {
+    let [nx, ny, nz] = p.extended_shape();
+    let [lx, ly, lz] = p.extended_lengths();
 
     let KVolScaleFac: Complex32 = Complex::new(
-        2.0 * (Nx * Ny * (Nz / 2 + 1)) as f32 * ((8.0 * ae * PI.powi(3)) / (Lx * Ly * Lz)).sqrt(),
+        2.0 * (nx * ny * (nz / 2 + 1)) as f32 * ((8.0 * ae * PI.powi(3)) / (lx * ly * lz)).sqrt(),
         0.0,
     );
-    let random: Array4<Complex32> = complex_random_gaussian(seed, Nx, Ny, Nz / 2 + 1);
+    let random: Array4<Complex32> = complex_random_gaussian(seed, nx, ny, nz / 2 + 1);
 
-    let mut UVW_f: Array4<Complex32> = Array4::zeros((Nx, Ny, (Nz / 2 + 1), 3));
+    let mut UVW_f: Array4<Complex32> = Array4::zeros((nx, ny, nz / 2 + 1, 3));
 
-    Zip::from(UVW_f.outer_iter_mut())
+    let mode = |mut freq_comp: ArrayViewMut1<Complex32>,
+                tensor: ArrayView2<f32>,
+                n: ArrayView1<Complex32>| {
+        let _tensor = tensor.mapv(|elem| Complex32::new(elem, 0.0));
+        freq_comp.assign(&_tensor.dot(&n));
+        freq_comp *= KVolScaleFac;
+    };
+    let column = |mut UVW_col: ArrayViewMut2<Complex32>,
+                  stencil_col: ArrayView3<f32>,
+                  random_col: ArrayView2<Complex32>| {
+        Zip::from(UVW_col.outer_iter_mut())
+            .and(stencil_col.outer_iter())
+            .and(random_col.outer_iter())
+            .for_each(&mode)
+    };
+    let slab = |mut UVW_slice: ArrayViewMut3<Complex32>,
+                stencil_slice: ArrayView4<f32>,
+                random_slice: ArrayView3<Complex32>| {
+        let columns = Zip::from(UVW_slice.outer_iter_mut())
+            .and(stencil_slice.outer_iter())
+            .and(random_slice.outer_iter());
+        match execution {
+            Execution::Serial => columns.for_each(&column),
+            Execution::Parallel => columns.par_for_each(&column),
+        }
+    };
+    let slabs = Zip::from(UVW_f.outer_iter_mut())
         .and(stencil.outer_iter())
-        .and(random.outer_iter())
-        .par_for_each(|mut UVW_slice, stencil_slice, random_slice| {
-            Zip::from(UVW_slice.outer_iter_mut())
-                .and(stencil_slice.outer_iter())
-                .and(random_slice.outer_iter())
-                .par_for_each(|mut UVW_col, stencil_col, random_col| {
-                    Zip::from(UVW_col.outer_iter_mut())
-                        .and(stencil_col.outer_iter())
-                        .and(random_col.outer_iter())
-                        .for_each(|mut freq_comp, tensor, n| {
-                            let _tensor = tensor.mapv(|elem| Complex32::new(elem, 0.0));
-                            freq_comp.assign(&_tensor.dot(&n));
-                            freq_comp *= KVolScaleFac;
-                        })
-                })
-        });
-    UVW_f[[0, 0, 0, 0]] = Complex::new(0.0, 0.0);
-    UVW_f[[0, 0, 0, 1]] = Complex::new(0.0, 0.0);
-    UVW_f[[0, 0, 0, 2]] = Complex::new(0.0, 0.0);
-    (
-        UVW_f.slice(s![.., .., .., 0]).to_owned(),
-        UVW_f.slice(s![.., .., .., 1]).to_owned(),
-        UVW_f.slice(s![.., .., .., 2]).to_owned(),
-    )
+        .and(random.outer_iter());
+    match execution {
+        Execution::Serial => slabs.for_each(&slab),
+        Execution::Parallel => slabs.par_for_each(&slab),
+    }
+
+    for c in 0..3 {
+        UVW_f[[0, 0, 0, c]] = Complex::new(0.0, 0.0);
+    }
+    std::array::from_fn(|c| UVW_f.slice(s![.., .., .., c]).to_owned())
 }
 
-pub fn turbulate_par(
+/// The three velocity fields on the extended grid.
+fn turbulate(
     stencil: &ArrayView5<f32>,
     ae: f32,
     seed: u64,
     p: &StencilParams,
-) -> (Array3<f32>, Array3<f32>, Array3<f32>) {
-    let (mut U_f, mut V_f, mut W_f): (Array3<Complex32>, Array3<Complex32>, Array3<Complex32>) =
-        partial_turbulate_par(stencil, ae, seed, p);
-
-    let U: Array3<f32> = irfft3d_par(&mut U_f);
-    drop(U_f);
-    let V: Array3<f32> = irfft3d_par(&mut V_f);
-    drop(V_f);
-    let W: Array3<f32> = irfft3d_par(&mut W_f);
-    drop(W_f);
-    (U, V, W)
-}
-
-pub fn stencilate(
-    L: f32,
-    gamma: f32,
-    Lx: f32,
-    Ly: f32,
-    Lz: f32,
-    Nx: usize,
-    Ny: usize,
-    Nz: usize,
-) -> Array5<f32> {
-    let mut stencil: Array5<f32> = Array5::zeros((Nx, Ny, Nz / 2 + 1, 3, 3));
-    let (Kx, Ky, Kz): (Array1<f32>, Array1<f32>, Array1<f32>) =
-        freq_components(Lx, Ly, Lz, Nx, Ny, Nz);
-    let tensor_gen = Sheared::from_params(1.0, L, gamma);
-    stencil
-        .outer_iter_mut()
-        .into_iter()
-        .enumerate()
-        .for_each(|(i, mut slice)| {
-            for (j, mut column) in slice.outer_iter_mut().enumerate() {
-                for (k, mut component) in column.outer_iter_mut().enumerate() {
-                    let K = &[Kx[i], Ky[j], Kz[k]];
-                    component.assign(&tensor_gen.decomp(K));
-                }
-            }
-        });
-    stencil
-}
-
-pub fn stencilate_sinc(p: &StencilParams, sinc_thres: f32) -> Array5<f32> {
-    let Nx: usize = if p.aperiodic_x { 2 * p.Nx - 1 } else { p.Nx };
-    let Ny: usize = if p.aperiodic_y { 2 * p.Ny - 1 } else { p.Ny };
-    let Nz: usize = if p.aperiodic_z { 2 * p.Nz } else { p.Nz };
-
-    let Lx = Nx as f32 * p.Lx / p.Nx as f32;
-    let Ly = Ny as f32 * p.Ly / p.Ny as f32;
-    let Lz = Nz as f32 * p.Lz / p.Nz as f32;
-
-    let mut stencil: Array5<f32> = Array5::zeros((Nx, Ny, Nz / 2 + 1, 3, 3));
-    let (Kx, Ky, Kz): (Array1<f32>, Array1<f32>, Array1<f32>) =
-        freq_components(Lx, Ly, Lz, Nx, Ny, Nz);
-    let tensor_gen_sinc = ShearedSinc::from_params(1.0, p.L, p.gamma, Ly, Lz, 1.0, 2);
-    let tensor_gen = Sheared::from_params(1.0, p.L, p.gamma);
-
-    stencil
-        .outer_iter_mut()
-        .into_iter()
-        .enumerate()
-        .for_each(|(i, mut slice)| {
-            for (j, mut column) in slice.outer_iter_mut().enumerate() {
-                for (k, mut component) in column.outer_iter_mut().enumerate() {
-                    let K = &[Kx[i], Ky[j], Kz[k]];
-                    let norm = K.iter().fold(0.0, |acc, &x| acc + x * x);
-                    if norm < sinc_thres / p.L {
-                        component.assign(&tensor_gen_sinc.decomp(K));
-                    } else {
-                        component.assign(&tensor_gen.decomp(K));
-                    }
-                }
-            }
-        });
-    stencil
-}
-
-pub fn partial_turbulate(
-    stencil: &ArrayView5<f32>,
-    ae: f32,
-    seed: u64,
-    p: &StencilParams,
-) -> (Array3<Complex32>, Array3<Complex32>, Array3<Complex32>) {
-    let Nx: usize = if p.aperiodic_x { 2 * p.Nx - 1 } else { p.Nx };
-    let Ny: usize = if p.aperiodic_y { 2 * p.Ny - 1 } else { p.Ny };
-    let Nz: usize = if p.aperiodic_z { 2 * p.Nz } else { p.Nz };
-
-    let Lx = Nx as f32 * p.Lx / p.Nx as f32;
-    let Ly = Ny as f32 * p.Ly / p.Ny as f32;
-    let Lz = Nz as f32 * p.Lz / p.Nz as f32;
-
-    let KVolScaleFac: Complex32 = Complex::new(
-        2.0 * (Nx * Ny * (Nz / 2 + 1)) as f32 * ((8.0 * ae * PI.powi(3)) / (Lx * Ly * Lz)).sqrt(),
-        0.0,
-    );
-    let random: Array4<Complex32> = complex_random_gaussian(seed, Nx, Ny, Nz / 2 + 1);
-
-    let mut UVW_f: Array4<Complex32> = Array4::zeros((Nx, Ny, (Nz / 2 + 1), 3));
-
-    Zip::from(UVW_f.outer_iter_mut())
-        .and(stencil.outer_iter())
-        .and(random.outer_iter())
-        .for_each(|mut UVW_slice, stencil_slice, random_slice| {
-            Zip::from(UVW_slice.outer_iter_mut())
-                .and(stencil_slice.outer_iter())
-                .and(random_slice.outer_iter())
-                .for_each(|mut UVW_col, stencil_col, random_col| {
-                    Zip::from(UVW_col.outer_iter_mut())
-                        .and(stencil_col.outer_iter())
-                        .and(random_col.outer_iter())
-                        .for_each(|mut freq_comp, tensor, n| {
-                            let _tensor = tensor.mapv(|elem| Complex32::new(elem, 0.0));
-                            freq_comp.assign(&_tensor.dot(&n));
-                            freq_comp *= KVolScaleFac;
-                        })
-                })
-        });
-    UVW_f[[0, 0, 0, 0]] = Complex::new(0.0, 0.0);
-    UVW_f[[0, 0, 0, 1]] = Complex::new(0.0, 0.0);
-    UVW_f[[0, 0, 0, 2]] = Complex::new(0.0, 0.0);
-    (
-        UVW_f.slice(s![.., .., .., 0]).to_owned(),
-        UVW_f.slice(s![.., .., .., 1]).to_owned(),
-        UVW_f.slice(s![.., .., .., 2]).to_owned(),
-    )
-}
-
-pub fn turbulate(
-    stencil: &ArrayView5<f32>,
-    ae: f32,
-    seed: u64,
-    p: &StencilParams,
-) -> (Array3<f32>, Array3<f32>, Array3<f32>) {
-    let (mut U_f, mut V_f, mut W_f): (Array3<Complex32>, Array3<Complex32>, Array3<Complex32>) =
-        partial_turbulate(stencil, ae, seed, p);
-
-    let U: Array3<f32> = irfft3d(&mut U_f);
-    drop(U_f);
-    let V: Array3<f32> = irfft3d(&mut V_f);
-    drop(V_f);
-    let W: Array3<f32> = irfft3d(&mut W_f);
-    drop(W_f);
-    (U, V, W)
+    execution: Execution,
+) -> [Array3<f32>; 3] {
+    // Each spectrum is released as soon as it has been transformed.
+    partial_turbulate(stencil, ae, seed, p, execution)
+        .map(|mut spectrum| execution.irfft3d(&mut spectrum))
 }
