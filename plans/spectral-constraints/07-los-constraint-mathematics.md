@@ -128,8 +128,12 @@ $$
 zero-frequency and Nyquist modes explicitly). The second line is evaluated
 directly from the spectrum actually synthesized, so constraints may lie off the
 grid without interpolation. The sign of the exponent is tied to the transform
-convention; Eq. (2) is written as in Liew (2026) and task 1 fixes the sign for
-the code's `irfft3d` and angular wavenumbers $2\pi\,\mathrm{fftfreq}$.
+convention: `irfft3d` is the `1/N` inverse transform, so reconstructing the
+field at `x_c,i` uses `exp(+2 pi i k.x_c,i)` with `k = m / (N dx)` for the signed
+`fftfreq` mode `m`, and the correction of Eq. (2) uses the opposite sign `-`.
+`utilities::fourier_observation` implements this (the Nyquist mode of an
+even-length axis is split as a cosine; the zero and Nyquist z-planes are not
+doubled).
 
 ### 4.1 Compression
 

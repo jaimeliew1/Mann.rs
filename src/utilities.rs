@@ -8,7 +8,7 @@ use ndrustfft::{
     ndfft, ndfft_par, ndfft_r2c, ndfft_r2c_par, ndifft, ndifft_par, ndifft_r2c, ndifft_r2c_par,
     Complex, FftHandler, R2cFftHandler,
 };
-use numpy::Complex32;
+use numpy::{Complex32, Complex64};
 use std::f32::consts::{PI, SQRT_2};
 use std::fmt::Debug;
 
@@ -113,6 +113,73 @@ pub fn irfft3d(input: &mut Array3<Complex32>) -> Array3<f32> {
 
     output
 }
+/// Per-axis spectral factors of a point observation at coordinate `x`: the
+/// phase `exp(+2 pi i m x / (N dx))` of each mode `m` of an `N`-point
+/// `irfft3d` axis, with `m` the signed `fftfreq` index (`half`: the
+/// non-negative `rfftfreq` indices `0..=N/2`).
+///
+/// `irfft3d` is the unnormalized-forward / `1/N` inverse transform, so the
+/// phase sign is `+`. The Nyquist mode of an even `N` has no unique sign, so it
+/// is split evenly between `+N/2` and `-N/2` (factor `cos`), which equals the
+/// grid value `(-1)^n` at grid points.
+///
+/// Probe-volume weights multiply these factors without changing the solve.
+pub fn axis_phase_factors(n: usize, dx: f32, x: f32, half: bool) -> Vec<Complex64> {
+    let nyquist = (n % 2 == 0).then_some(n / 2);
+    let count = if half { n / 2 + 1 } else { n };
+    (0..count)
+        .map(|i| {
+            let m = if half || i <= (n - 1) / 2 {
+                i as f64
+            } else {
+                i as f64 - n as f64
+            };
+            let angle = 2.0 * std::f64::consts::PI * m * x as f64 / (n as f64 * dx as f64);
+            if Some(i) == nyquist {
+                Complex64::new(angle.cos(), 0.0)
+            } else {
+                Complex64::from_polar(1.0, angle)
+            }
+        })
+        .collect()
+}
+
+/// Evaluates `direction . u(position)` of the continuous Fourier
+/// reconstruction of the real field that `irfft3d` produces from the half
+/// spectra `u_f` (`(Nx, Ny, Nz/2 + 1)`, one per component). `dx` is the grid
+/// spacing, so a mode `m` along an axis of `N` samples is `m / (N dx)`.
+///
+/// Real output is the real part of the half-spectrum sum. The conjugate half in
+/// z is counted by weight 2, except for the zero and Nyquist modes. The
+/// imaginary part of the zero and Nyquist z-planes is discarded by the c2r
+/// transform and so by this sum. At grid points this equals the `irfft3d`
+/// output.
+pub fn fourier_observation(
+    u_f: [&Array3<Complex32>; 3],
+    dx: [f32; 3],
+    position: [f32; 3],
+    direction: [f32; 3],
+) -> f32 {
+    let (nx, ny, nzh) = u_f[0].dim();
+    let nz = 2 * (nzh - 1);
+    let fx = axis_phase_factors(nx, dx[0], position[0], false);
+    let fy = axis_phase_factors(ny, dx[1], position[1], false);
+    let fz = axis_phase_factors(nz, dx[2], position[2], true);
+
+    let mut total = Complex64::new(0.0, 0.0);
+    for ((ix, iy, iz), _) in u_f[0].indexed_iter() {
+        let projected: Complex64 = (0..3)
+            .map(|c| {
+                let v = u_f[c][[ix, iy, iz]];
+                Complex64::new(v.re as f64, v.im as f64) * direction[c] as f64
+            })
+            .sum();
+        let weight = if iz == 0 || 2 * iz == nz { 1.0 } else { 2.0 };
+        total += projected * fx[ix] * fy[iy] * fz[iz] * weight;
+    }
+    (total.re / (nx * ny * nz) as f64) as f32
+}
+
 /// Returns the frequency components for a real fft given a signal length (N)
 /// and a sampling distance. This function replicates the behaviour of
 /// `numpy.fft.rfftfreq`.

@@ -33,6 +33,33 @@ pub struct WindConstraint {
     pub value: f32,
 }
 
+impl WindConstraint {
+    /// Builds the constraint `direction . u(position) = value`, rescaling so
+    /// that `coefficients` is a unit vector (`value` is scaled with it, which
+    /// leaves the constraint unchanged).
+    pub fn new(position: [f32; 3], direction: [f32; 3], value: f32) -> Result<Self, String> {
+        let norm = direction.iter().map(|c| c * c).sum::<f32>().sqrt();
+        if !position
+            .iter()
+            .chain(&direction)
+            .chain(&[value])
+            .all(|v| v.is_finite())
+        {
+            return Err("constraint coordinates, direction and value must be finite".to_string());
+        }
+        if norm == 0.0 {
+            return Err("constraint direction must be nonzero".to_string());
+        }
+        Ok(WindConstraint {
+            x: position[0],
+            y: position[1],
+            z: position[2],
+            coefficients: direction.map(|c| c / norm),
+            value: value / norm,
+        })
+    }
+}
+
 pub struct ConstrainedStencil {
     pub stencil: Stencil,
     pub constraints: Vec<WindConstraint>,
@@ -190,23 +217,9 @@ impl ConstrainedStencil {
                 value: constraint.u,
             })
             .collect();
-        Self::new_with_observations(
-            stencil,
-            observations,
-            corr_thres,
-            spectral_compression_target,
-        )
-    }
-
-    pub fn new_with_observations(
-        stencil: Stencil,
-        constraints: Vec<WindConstraint>,
-        corr_thres: f32,
-        spectral_compression_target: f64,
-    ) -> Self {
         Self::try_new_with_observations(
             stencil,
-            constraints,
+            observations,
             corr_thres,
             spectral_compression_target,
         )
@@ -624,6 +637,15 @@ mod tests {
             .unwrap();
 
         assert!((observed - constraint.value).abs() < 1e-4);
+    }
+
+    #[test]
+    fn wind_constraint_normalizes_direction_and_rejects_zero() {
+        let c = WindConstraint::new([0.0; 3], [0.0, 3.0, 4.0], 10.0).unwrap();
+        assert!((c.coefficients[1] - 0.6).abs() < 1e-6 && (c.coefficients[2] - 0.8).abs() < 1e-6);
+        assert!((c.value - 2.0).abs() < 1e-6);
+        assert!(WindConstraint::new([0.0; 3], [0.0; 3], 1.0).is_err());
+        assert!(WindConstraint::new([f32::NAN, 0.0, 0.0], [1.0, 0.0, 0.0], 1.0).is_err());
     }
 
     #[test]
