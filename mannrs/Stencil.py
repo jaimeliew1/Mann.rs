@@ -47,7 +47,7 @@ class Stencil(BaseModel, extra="allow"):
     def constrain(
         self,
         constraints: list[Constraint],
-        spectral_compression_target: float = 0.8,
+        spectral_compression_target: float = 0.5,
         corr_thres: float = 0.0,
         refinement_iterations: int = 5,
     ) -> Stencil:
@@ -257,7 +257,7 @@ class ConstraintSpec(BaseModel, extra="allow"):
 
     constraints: list[Constraint] = Field(..., repr=False)
     """List of velocity constraints at certain positions in 3D space."""
-    spectral_compression_target: float = Field(0.8, ge=0, lt=1)
+    spectral_compression_target: float = Field(0.5, ge=0, lt=1)
     """Requested compression ratio for the constraint impulse response, in [0, 1).
     The fraction of the spectrum actually discarded is at least the target, and
     exceeds it by a few slices at most (see `StencilInstance.spectral_compression`).

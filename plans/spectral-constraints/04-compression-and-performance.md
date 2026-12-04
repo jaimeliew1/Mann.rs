@@ -77,7 +77,22 @@ above the target that the discrete support sizes allow (0.508 for 0.5 and 0.801
 for 0.8 on the benchmark box). An earlier version applied the target to UU only
 and reached 0.336 for 0.8. Because the target is now honored, dense constraint
 sets need a lower one: the Mona Lisa example (4 096 constraints on a plane) is
-singular at 0.7 and uses 0.5.
+singular at 0.7 and uses 0.5. The default target is therefore 0.5.
+
+Compression of each kernel on its own (fraction of the extended spectrum
+discarded at the same relative threshold, box `128x64x64`, `Lx = Ly = Lz = 1000 m`,
+`L = 30 m`, `gamma = 3.9`, aperiodic y and z), most to least compressible:
+
+| relative threshold | UU | UV | VV | UW | VW | WW | union |
+|---|---|---|---|---|---|---|---|
+| 1e-4 | 0.750 | 0.672 | 0.618 | 0.500 | 0.492 | 0.234 | 0.234 |
+| 1e-3 | 0.956 | 0.933 | 0.910 | 0.847 | 0.867 | 0.785 | 0.720 |
+| 1e-2 | 0.993 | 0.990 | 0.989 | 0.982 | 0.983 | 0.983 | 0.964 |
+
+UU is the most compressible and WW the least (VW and UW swap places with the
+threshold), so WW sets the union window and therefore the achieved compression.
+With `L = 60 m` the same ordering holds and every kernel compresses more (UU 0.962,
+WW 0.470 and union 0.406 at 1e-4).
 
 Details: only the six unique kernels are stored, the compression
 end indices are exclusive (a qualifying last mode is no longer dropped), and no

@@ -50,7 +50,7 @@ output = "mona_lisa.npz" # Output file name for the generated turbulence field
 # Providing constraint_spec will generate a constrained turbulence box.
 # You may specify any number of velocity constraints to enforce specific values at grid points.
 [constraint_spec]
-spectral_compression_target = 0.5 # Desired compression ratio for the constraint impulse response (default = 0.8)
+spectral_compression_target = 0.5 # Desired compression ratio for the constraint impulse response (default = 0.5)
 # corr_thres = 0.0                  # Entries of the constraint matrix below this value are dropped for a sparse, inexact solve (default = 0.0, exact)
 constraints = [
     { x = 500.0, y = 0.0000, z = 0.0000, u = 2.9671 },

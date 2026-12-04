@@ -199,6 +199,9 @@ impl<'a> PairEvaluator<'a> {
     }
 }
 
+/// Relative size below which a Cholesky pivot (squared) counts as zero.
+const SINGULAR_PIVOT: f64 = 1e-12;
+
 /// Factorization of `A`: dense Cholesky for the exact system, sparse LU when
 /// small entries were dropped.
 pub enum Factorization {
@@ -221,6 +224,7 @@ impl Factorization {
                 .enumerate()
                 .for_each(|(i, row)| evaluator.fill_row(i, &mut row[i..]));
 
+            let diagonal: Vec<f64> = (0..n).map(|i| factor[i * n + i]).collect();
             let par = Par::rayon(0);
             let mut buffer =
                 MemBuffer::new(cholesky_in_place_scratch::<f64>(n, par, Default::default()));
@@ -231,7 +235,17 @@ impl Factorization {
                 MemStack::new(&mut buffer),
                 Default::default(),
             );
-            if let Err(LltError::NonPositivePivot { index }) = result {
+            // Exactly dependent constraints leave rounding noise as the pivot,
+            // which may be positive, so also reject pivots that are negligible
+            // against their diagonal entry.
+            let singular = match result {
+                Err(LltError::NonPositivePivot { index }) => Some(index),
+                Ok(_) => (0..n).find(|&i| {
+                    let pivot = factor[i * n + i];
+                    !(pivot * pivot > SINGULAR_PIVOT * diagonal[i])
+                }),
+            };
+            if let Some(index) = singular {
                 return Err(format!(
                     "the constraint covariance matrix is singular (pivot {index}): constraints are \
                      duplicated or linearly dependent, or too few spectral modes are retained \
