@@ -504,3 +504,218 @@ mod tests {
         }
     }
 }
+
+mod generation_baseline {
+    use crate::*;
+    use ndarray::prelude::*;
+    use numpy::Complex32;
+
+    /// Sum of squares and a sum weighted by the position of each entry, so that a
+    /// permuted array (an axis-order mistake) changes the checksum.
+    fn checksum<'a, T: 'a>(array: &'a Array3<T>, parts: impl Fn(&T) -> (f64, f64)) -> [f64; 2] {
+        let (nx, ny, nz) = array.dim();
+        let n = (nx * ny * nz) as f64;
+        let (mut squares, mut weighted) = (0.0, 0.0);
+        for ((i, j, k), value) in array.indexed_iter() {
+            let (power, signed) = parts(value);
+            squares += power;
+            weighted += signed * ((i + 1) * (2 * j + 1) * (3 * k + 1)) as f64;
+        }
+        [squares / n, weighted / n]
+    }
+
+    fn real(f: &Array3<f32>) -> [f64; 2] {
+        checksum(f, |&v| ((v as f64).powi(2), v as f64))
+    }
+
+    fn complex(f: &Array3<Complex32>) -> [f64; 2] {
+        checksum(f, |v| {
+            ((v.norm_sqr() as f64), v.re as f64 + 0.5 * v.im as f64)
+        })
+    }
+
+    /// Periodic, mixed and fully aperiodic grids with odd and even sizes.
+    const GRIDS: [([bool; 3], [usize; 3]); 3] = [
+        ([false, false, false], [7, 5, 6]),
+        ([true, false, true], [7, 5, 5]),
+        ([true, true, true], [6, 5, 4]),
+    ];
+
+    /// Fingerprints of the partial spectra (U, V, W) and the cropped fields.
+    fn fingerprints(parallel: bool) -> Vec<[f64; 12]> {
+        let mut all = Vec::new();
+        for (aperiodic, n) in GRIDS.iter() {
+            for sinc_thres in [0.0, 12.0].iter() {
+                let stencil = Stencil::from_params(
+                    1.5,
+                    2.5,
+                    14.0,
+                    9.0,
+                    7.0,
+                    n[0],
+                    n[1],
+                    n[2],
+                    aperiodic[0],
+                    aperiodic[1],
+                    aperiodic[2],
+                    *sinc_thres,
+                    parallel,
+                );
+                let (uf, vf, wf) = stencil.partial_turbulate(0.3, 17, parallel);
+                let (u, v, w) = stencil.turbulate(0.3, 17, parallel);
+                let mut row = [0.0; 12];
+                let parts = [
+                    complex(&uf),
+                    complex(&vf),
+                    complex(&wf),
+                    real(&u),
+                    real(&v),
+                    real(&w),
+                ];
+                for (i, part) in parts.iter().enumerate() {
+                    row[2 * i] = part[0];
+                    row[2 * i + 1] = part[1];
+                }
+                all.push(row);
+            }
+        }
+        all
+    }
+
+    /// Output of the implementation before the serial/parallel code was shared
+    /// (seed 17, `ae = 0.3`): one row per grid and sinc threshold, in the order of
+    /// `GRIDS` with sinc thresholds 0 and 12.
+    const REFERENCE: [[f64; 12]; 6] = [
+        [
+            1.443782588e+02,
+            -2.222410913e+01,
+            4.625873568e+01,
+            -8.811654349e-01,
+            4.065611497e+01,
+            -3.131406331e+01,
+            5.095269298e-01,
+            -3.044492812e+01,
+            2.287744125e-01,
+            1.264309778e+01,
+            1.203034834e-01,
+            7.460108091e+00,
+        ],
+        [
+            1.457925923e+02,
+            -7.679239981e+01,
+            4.334543305e+01,
+            -6.416420398e+01,
+            3.311408480e+01,
+            1.659316130e+01,
+            3.011259500e-01,
+            -1.990963688e+01,
+            1.827753158e-01,
+            -7.533907281e-01,
+            9.761729219e-02,
+            -1.114543944e+00,
+        ],
+        [
+            2.161069956e+02,
+            1.253734198e+02,
+            1.185829584e+02,
+            1.770852233e+02,
+            1.115283952e+02,
+            1.018210973e+02,
+            2.432179927e-01,
+            -8.180938204e+00,
+            1.700106589e-01,
+            5.934257449e+00,
+            1.543190330e-01,
+            -1.885973926e+01,
+        ],
+        [
+            2.113527640e+02,
+            -1.137173051e+02,
+            1.312188202e+02,
+            5.532919395e+01,
+            8.928707909e+01,
+            1.274406805e+02,
+            2.877898657e-01,
+            2.513654083e+00,
+            1.920501792e-01,
+            7.420794992e+00,
+            1.345276304e-01,
+            9.443607354e+00,
+        ],
+        [
+            3.867370643e+02,
+            9.635508879e+01,
+            1.769286955e+02,
+            1.636740795e+01,
+            1.370796972e+02,
+            6.652497471e+01,
+            3.626536155e-01,
+            7.341732917e+00,
+            1.880476513e-01,
+            1.749029361e+01,
+            7.690586343e-02,
+            -1.773511072e+00,
+        ],
+        [
+            3.889542820e+02,
+            2.526914449e+02,
+            1.857729015e+02,
+            1.181848445e+02,
+            1.382677515e+02,
+            9.611357201e+01,
+            2.462817509e-01,
+            -1.253530799e+01,
+            1.458405764e-01,
+            1.294029561e+01,
+            9.895549877e-02,
+            -1.806718371e+00,
+        ],
+    ];
+
+    #[test]
+    fn generation_matches_the_pre_refactor_reference() {
+        let serial = fingerprints(false);
+        let parallel = fingerprints(true);
+        for (i, expected) in REFERENCE.iter().enumerate() {
+            for (j, &value) in expected.iter().enumerate() {
+                let tolerance = 1e-5 * value.abs().max(1.0);
+                assert!(
+                    (serial[i][j] - value).abs() < tolerance,
+                    "serial row {} entry {}: {} vs {}",
+                    i,
+                    j,
+                    serial[i][j],
+                    value
+                );
+                assert!(
+                    (parallel[i][j] - value).abs() < tolerance,
+                    "parallel row {} entry {}: {} vs {}",
+                    i,
+                    j,
+                    parallel[i][j],
+                    value
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn fft_pipelines_agree_and_invert_on_non_cubic_grids() {
+        for &(nx, ny, nz) in [(7, 5, 6), (4, 9, 8), (3, 2, 10)].iter() {
+            let field = Array3::from_shape_fn((nx, ny, nz), |(i, j, k)| {
+                ((i * 31 + j * 17 + k * 7) % 13) as f32 - 6.0 + 0.1 * i as f32
+            });
+            let serial = utilities::rfft3d(&mut field.clone());
+            let parallel = utilities::rfft3d_par(&mut field.clone());
+            assert_eq!(serial.dim(), (nx, ny, nz / 2 + 1));
+            for (a, b) in serial.iter().zip(parallel.iter()) {
+                assert!((a - b).norm() < 1e-4);
+            }
+            let back = utilities::irfft3d(&mut serial.clone());
+            let back_par = utilities::irfft3d_par(&mut serial.clone());
+            for ((a, b), c) in field.iter().zip(back.iter()).zip(back_par.iter()) {
+                assert!((a - b).abs() < 1e-4 && (a - c).abs() < 1e-4);
+            }
+        }
+    }
+}
