@@ -65,3 +65,30 @@ Tasks 1 and 2.
 
 - `src/constrained.rs`: matrix assembly, factorization and residual solve.
 - `src/python_interface.rs`: conversion of Rust errors to Python exceptions.
+
+## Status
+
+Implemented in `src/constraint_system.rs`, with a deliberate deviation. `A_LOS,ij`
+is read from a lag table (one inverse FFT per used kernel of the retained
+spectrum): exact for constraints on grid nodes, trilinearly interpolated for
+the others, as in `dev`. An exact direct spectral sum per pair was implemented
+and measured first: constraint errors of 1e-5, but 73 s to build 3 600 off-grid
+constraints against 1.4 s with interpolation (`O(N_c^2 |S_R|)`). The interpolated
+matrix leaves errors of 0.05 to 1.6 m/s (higher-order interpolation does not help:
+the retained spectrum has energy up to the grid Nyquist), so each realization
+refines the weights `refinement_iterations` times (default 5) against the exact
+response of the correction (`ConstrainedStencil::solve`): every pass solves
+`A_interp d = error` for the exactly measured remaining error. Zero passes is
+plain interpolation. Refinement stops if the error grows. See the table in
+`docs/usage/stencil.md`: it converges when constraints are not dense relative
+to `L` (900 constraints at ~33 m spacing: 5e-6 after 5 passes) and stagnates when
+they are (3 600 at ~16 m). `StencilInstance.constraint_errors` reports the
+remaining error. The Nyquist and zero planes follow the convention of task 1,
+with the correction using the adjoint phase so that `A` is a Gram matrix. The
+default solve is a dense f64 Cholesky and a singular system returns an error.
+
+`corr_thres > 0` gives a sparse LU. On 20 000 grid-node constraints
+(`L = 30 m`, box 128x64x64, `corr_thres = 1e-3`) it took 87 s and 26 GB with
+76 % of the entries kept, and left a constraint error of up to 1.3 m/s, against
+4.7 s, 1.8 GB and 6e-5 m/s for the dense solve. Long-range turbulence
+correlation makes the matrix nearly dense, so thresholding is rarely useful.

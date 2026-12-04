@@ -58,3 +58,13 @@ Task 1 defines the observation operator, transform conventions and tests.
 - `src/spectral_impulse.rs`: current compression and superposition.
 - `src/constrained.rs`: residuals and corrections.
 - `mannrs/Stencil.py`: observation-row conversion.
+
+## Status
+
+Implemented. The correction is `C^f(k) * sum_i exp(-2 pi i k.x_c,i) n_i s_i`
+on the retained support: the inner sum `g(k)` is one forward FFT of the
+weights placed on the grid for constraints on grid nodes, and a direct separable
+phase sum for the others (the cheaper is chosen). Kernels are applied once per
+mode, not per constraint. The footprint and trilinear code is removed.
+Remaining for this task: nothing; the serial/parallel and FFT/direct paths are
+covered in `src/constrained.rs` tests.

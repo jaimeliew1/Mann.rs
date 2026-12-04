@@ -60,3 +60,39 @@ Tasks 1-3 establish the correct reference behavior.
 - `src/spectral_impulse.rs`: compression bounds and superposition.
 - `src/constrained.rs`: covariance-spectrum construction.
 - `docs/usage/stencil.md`: representative batch workload.
+
+## Status
+
+Partly implemented: only the six unique kernels are stored, the compression
+end indices are exclusive (a qualifying last mode is no longer dropped), and no
+per-constraint spatial or full-size temporary fields are built. Per
+realization the correction is one FFT for constraints on grid nodes.
+
+Measured on a 96-core machine, release build, box `128x64x64`
+(`Lx = Ly = Lz = 1000 m`, `L = 30 m`, `gamma = 3.9`), `spectral_compression_target = 0.8`
+(achieved 0.336), U-only constraints, parallel. "Baseline" is the previous
+commit with its default `corr_thres = 1e-4`.
+
+| constraints | position | build [s] | field [s] | peak RSS [MB] | max constraint error [m/s] |
+|---|---|---|---|---|---|
+| 1 000 | grid nodes | 1.2 (baseline 1.8) | 0.2 (1.6) | 190 (3375) | 2e-5 (0.35) |
+| 5 000 | grid nodes | 1.5 (9.7) | 0.2 (6.7) | 310 (3476) | 3e-5 (0.74) |
+| 20 000 | grid nodes | 4.7 | 0.3 | 1 880 | 6e-5 |
+| 40 000 | grid nodes | 25 (example 07) | 0.5 | 7 140 | 1e-5 |
+| 400 | off grid | 1.1 (1.7) | 0.25 + 0.06 per pass (1.4) | 175 (3359) | 0.14 at 0 passes, 9e-7 at 5 |
+| 900 | off grid | 1.3 | 0.3 + 0.1 per pass | 190 | 0.21 at 0 passes, 5e-6 at 5 |
+| 3 600 | off grid | 1.4 (17) | 0.6 + 0.1 per pass (10.3) | 263 (3425) | 1.6, does not converge |
+| 2 000 | random | 1.2 | 0.4 + 0.2 per pass | 213 | 1.9 at 0 passes, 0.2 at 5 |
+
+Constraints between grid nodes use an interpolated lag table plus
+`refinement_iterations` passes against the exact correction (see task 3). An
+exact direct sum per pair (`O(N_c^2 |S_R|)`, about `6e10` mode-pairs per second)
+gave 1e-5 errors but took 73 s for the 3 600 case (24 s for 2 000 random). The
+baseline fields were also less reliable: its 3 600 off-grid case reached
+`max|U| = 23.6 m/s` for a field with a 0.9 m/s standard deviation. Follow-up for
+dense off-grid sets: evaluate the off-grid lag function exactly with a
+non-uniform FFT.
+
+Ill-posed constraint sets still give large weights: 1 500 random values within a
+100 m cube (spacing well below `L`) produce `max|U| ~ 1e5 m/s` without an
+error, because the matrix is numerically positive definite.

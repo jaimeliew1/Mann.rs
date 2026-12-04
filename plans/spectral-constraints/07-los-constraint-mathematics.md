@@ -131,7 +131,7 @@ grid without interpolation. The sign of the exponent is tied to the transform
 convention: `irfft3d` is the `1/N` inverse transform, so reconstructing the
 field at `x_c,i` uses `exp(+2 pi i k.x_c,i)` with `k = m / (N dx)` for the signed
 `fftfreq` mode `m`, and the correction of Eq. (2) uses the opposite sign `-`.
-`utilities::fourier_observation` implements this (the Nyquist mode of an
+`utilities::fourier_observation_grid` implements this (the Nyquist mode of an
 even-length axis is split as a cosine; the zero and Nyquist z-planes are not
 doubled).
 
@@ -228,6 +228,168 @@ $$
 It also attenuates high wavenumbers, which interacts with compression. Not
 implemented in this PR; the observation operator should keep the per-constraint
 spectral factor separate so $\hat w$ can be added later.
+
+## 9. Implemented algorithm
+
+This section fixes the discrete conventions of the code (`src/utilities.rs`,
+`src/constraint_system.rs`, `src/constrained.rs`) and derives how the matrix
+$\mathbf A_{\mathrm{LOS}}$ is evaluated and how its approximation is refined.
+
+### 9.1 Discrete observation operator
+
+The extended grid has $N_a$ points per axis ($a=x,y,z$), $N=N_xN_yN_z$ and spacing
+$\Delta_a$. Mode $m_a$ (signed `fftfreq` index) has $k_a=m_a/(N_a\Delta_a)$.
+Positions are written in grid units, $u_a=x_a/\Delta_a$. The synthesized field is
+`irfft3d` of a half spectrum $\mathbf v(\mathbf m)$ ($m_z=0\ldots N_z/2$). Its value at
+a grid node $\mathbf l$ is
+
+$$
+\mathbf u(\mathbf l)=\frac1N\sum_{\mathbf m}w_{m_z}\,\mathrm{Re}\Big[\mathbf v(\mathbf m)\prod_a e^{2\pi i\,m_a l_a/N_a}\Big],
+\qquad w_{m_z}=\begin{cases}1&m_z=0\text{ or }N_z/2\\2&\text{otherwise}\end{cases}
+$$
+
+(the conjugate half in $z$ is counted by $w$; the real part is what the
+complex-to-real transform keeps). The continuous observation replaces the integer
+$l_a$ by $u_a$, with the factor of each axis
+
+$$
+\phi_a(m_a,u_a)=\begin{cases}\cos(\pi u_a)&|m_a|=N_a/2\ (\text{Nyquist})\\ e^{2\pi i\,m_au_a/N_a}&\text{otherwise,}\end{cases}
+\qquad P_i(\mathbf m)=\prod_a\phi_a(m_a,u_{i,a}).
+$$
+
+The Nyquist mode of an even axis is a single index that stands for both
+$\pm N_a/2$, so it is split evenly between them (a cosine); at grid nodes
+$\cos(\pi l)=(-1)^l$ equals the transform. The observation of a spectrum, with
+the unit direction $\mathbf n_i$, is
+
+$$
+O_i[\mathbf v]=\frac1N\sum_{\mathbf m}w_{m_z}\,\mathrm{Re}\big[P_i(\mathbf m)\,\mathbf n_i^\mathsf T\mathbf v(\mathbf m)\big].
+$$
+
+It is linear in $\mathbf v$, equals the generated field at grid nodes (tested to
+$10^{-5}$ against `irfft3d`) and is evaluated for any position, periodic in
+the extended box. Constraints within $10^{-4}$ grid spacings of a node are moved
+onto it and flagged as aligned. The right-hand side is
+$r_i=d_i-O_i[\mathbf u^f_{\mathrm{cont}}]$ over the full extended spectrum: aligned
+constraints read the generated field, the others sum the spectrum with the
+separable factors $P_i$ in $O(N)$ each.
+
+### 9.2 Correction as the adjoint, and the matrix as a Gram matrix
+
+Let $\mathcal R$ be the retained modes (compression) and $\mathbf C(\mathbf m)$ the six
+unique kernels $UU,UV,UW,VV,VW,WW$ (real, symmetric $3\times3$), normalized so that
+the variance of $U$ is one, $\sigma_u^2=\frac1N\sum w_{m_z}C_{UU}=1$. The normalization
+drops out of $\mathbf s$ because the correction and $\mathbf A$ carry it
+equally (and the intensity scaling of $\mathbf u_{\mathrm{cont}}$ only enters
+through the right-hand side, Section 5). The correction spectrum of weights
+$\mathbf s$ is
+
+$$
+\mathbf S(\mathbf m)=\mathbf C(\mathbf m)\,\mathbf g(\mathbf m),\qquad
+\mathbf g(\mathbf m)=\sum_j s_j\,\mathbf n_j\,\overline{P_j(\mathbf m)}\quad(\mathbf m\in\mathcal R),
+$$
+
+which is Eq. (5) with the phase of the code's transform ($\overline{P_j}=e^{-2\pi i\,\mathbf k\cdot\mathbf x_{c,j}}$
+at non-Nyquist modes). Applying the observation operator to it gives the weights'
+response at every constraint, $O_i[\mathbf S]=\sum_j A_{ij}s_j$ with
+
+$$
+A_{ij}=\frac1N\sum_{\mathbf m\in\mathcal R}w_{m_z}\,\mathrm{Re}\big[P_i\overline{P_j}\big]\;\mathbf n_i^\mathsf T\mathbf C(\mathbf m)\,\mathbf n_j .
+$$
+
+Using the conjugate $\overline{P_j}$ in the correction makes the correction the
+adjoint of the observation, so $\mathbf A$ is a Gram matrix of the retained modes:
+symmetric and positive semidefinite, and it describes exactly the response that
+is applied, for every retention ratio and for the Nyquist planes. For
+non-Nyquist modes $\mathrm{Re}[P_i\overline{P_j}]=\cos(2\pi\,\mathbf k\cdot(\mathbf x_i-\mathbf x_j))$, so
+$A_{ij}$ depends on the lag $\boldsymbol\Delta=\mathbf x_i-\mathbf x_j$ only:
+
+$$
+A_{ij}=\sum_{a,b}n_{i,a}\,n_{j,b}\,C_{ab}(\boldsymbol\Delta_{ij}),\qquad
+C_{ab}(\boldsymbol\Delta)=\frac1N\sum_{\mathbf m\in\mathcal R}w_{m_z}\,C_{ab}(\mathbf m)\cos\big(2\pi\,\mathbf k\cdot\boldsymbol\Delta\big).
+$$
+
+The correction itself needs $\mathbf g$ at the retained modes only, followed by
+one multiplication by $\mathbf C$ per mode and one inverse FFT per component:
+the kernels are applied once, not once per constraint. For constraints on grid
+nodes $\mathbf g$ is the forward real FFT of the weights placed on the grid
+(forward transform $e^{-2\pi i\,ml/N}=\overline{P_j}$ at nodes), at cost
+$O(N\log N)$ independent of $N_c$. For the others it is the separable sum
+$\sum_j s_jn_j\overline{P_j}$ over $\mathcal R$, at cost $O(N_c|\mathcal R|)$.
+
+### 9.3 Lag table and interpolation of $\mathbf A$
+
+Evaluating $C_{ab}(\boldsymbol\Delta)$ for every pair is $O(N_c^2|\mathcal R|)$. At
+whole-grid lags $\boldsymbol\Delta=\mathbf l$ the sum is an inverse FFT of the retained
+kernel, so one inverse FFT per used kernel gives the table
+$T_{ab}[\mathbf l]=C_{ab}(\mathbf l)$ on the whole extended grid. Then
+
+- both constraints on grid nodes: $\Delta=\mathbf l_i-\mathbf l_j$ is whole, and $A_{ij}=\sum_{ab}n_{i,a}n_{j,b}T_{ab}[\mathbf l_i-\mathbf l_j]$ is **exact**;
+- otherwise $A_{ij}$ is replaced by trilinear interpolation (periodic) of the table at the fractional lag, giving $\tilde A_{ij}=A_{ij}+E_{ij}$.
+
+Each entry costs eight table reads per kernel, independent of $|\mathcal R|$. The
+error $E$ cannot be reduced by a higher-order local interpolation, because the
+retained spectrum has energy up to the grid Nyquist wavenumber where a local
+polynomial cannot reproduce a trigonometric mode (a mode with phase step
+$\vartheta$ per grid spacing has a relative trilinear error of about
+$\vartheta^2/8$, of order one at $\vartheta=\pi$). The measured entry error is
+$10^{-3}$ for $L\approx 2$ to $8$ grid spacings, and decreases with finer
+grids (Section 9.5).
+
+$\tilde{\mathbf A}$ is factorized once, $\tilde{\mathbf A}=\mathbf L\mathbf L^\mathsf T$ (dense Cholesky, $N_c^3/3$
+operations, $8N_c^2$ bytes). A non-positive pivot means that constraints are
+duplicated or linearly dependent or that too few modes are retained
+(Section 4.1), and is reported as an error. Each solve then costs $2N_c^2$.
+
+### 9.4 Refinement against the exact response
+
+Let $\mathbf s^\ast=\mathbf A^{-1}\mathbf r$ be the exact weights. The exact residual of
+any $\mathbf s$ does not need $\mathbf A$: it is
+$\mathbf e(\mathbf s)=\mathbf r-O[\mathbf S(\mathbf s)]=\mathbf r-\mathbf A\mathbf s$, obtained by applying
+the correction and observing it at the constraints, at cost $O(N_c|\mathcal R|)$ for the
+off-grid constraints and an inverse FFT of the extended grid per component for the others. The
+refinement is the stationary iteration with $\tilde{\mathbf A}$ as preconditioner:
+
+$$
+\mathbf s^{(0)}=\tilde{\mathbf A}^{-1}\mathbf r,\qquad
+\mathbf s^{(p+1)}=\mathbf s^{(p)}+\tilde{\mathbf A}^{-1}\mathbf e\big(\mathbf s^{(p)}\big),\qquad p=0,\dots,P-1,
+$$
+
+where $P$ is `refinement_iterations`. With $\boldsymbol\varepsilon^{(p)}=\mathbf s^\ast-\mathbf s^{(p)}$,
+$\mathbf e=\mathbf A\boldsymbol\varepsilon$ and $\tilde{\mathbf A}=\mathbf A+\mathbf E$, so
+
+$$
+\boldsymbol\varepsilon^{(p+1)}=\big(\mathbf I-\tilde{\mathbf A}^{-1}\mathbf A\big)\boldsymbol\varepsilon^{(p)}=\big(\tilde{\mathbf A}^{-1}\mathbf E\big)\boldsymbol\varepsilon^{(p)},
+\qquad
+\boldsymbol\varepsilon^{(p)}=\big(\tilde{\mathbf A}^{-1}\mathbf E\big)^{p+1}\mathbf s^\ast,
+$$
+
+and the remaining constraint error after $p$ passes is $\mathbf e^{(p)}=\mathbf A\boldsymbol\varepsilon^{(p)}$.
+
+- $P=0$ is plain interpolation, with the error $\mathbf e^{(0)}$ of the interpolated solve (the same approximation as in `dev`). It is not zero between grid nodes.
+- The iteration converges if and only if the spectral radius $\rho(\tilde{\mathbf A}^{-1}\mathbf E)<1$, roughly when the entry error is smaller than the smallest eigenvalues of $\mathbf A$ that the data excites, $\|\mathbf E\|\lesssim\lambda_{\min}(\mathbf A)$. The rate is then about $\|\mathbf E\|/\lambda_{\min}$ per pass.
+- Constraints on grid nodes have $E_{ij}=0$ (exact table lookups), so a set of aligned constraints has $\mathbf E=0$ and converges at once: refinement is skipped.
+- Constraints that are dense relative to the correlation length (spacing below $L$) have a small $\lambda_{\min}(\mathbf A)$ and $\rho\ge1$: the error stagnates. The code compares $\lVert\mathbf e\rVert_\infty$ at each pass and returns the previous iterate if it increased. The remaining error is returned by `constraint_errors`, evaluated with $O_i$ on the extended field.
+
+Cost per realization: one correction ($\mathbf g$ plus an inverse FFT per component) and
+one observation per pass, plus a solve with the stored factor,
+$O\big(P\,[N_c|\mathcal R|+N\log N+N_c^2]\big)$.
+
+### 9.5 Measured behaviour
+
+Box $128\times64\times64$, $L=30$ m, scattered off-grid U constraints, maximum constraint error in m/s
+(see `docs/usage/stencil.md` for the table):
+
+| constraints (spacing) | $P=0$ | $P=3$ | $P=5$ | $P=8$ |
+|---|---|---|---|---|
+| 900 (33 m) | 0.21 | $2.5\times10^{-4}$ | $5\times10^{-6}$ | $2\times10^{-6}$ |
+| 1 600 (25 m) | 1.7 | 0.23 | 0.077 | 0.020 |
+| 3 600 (16 m) | 1.6 | no convergence | | |
+
+Halving the grid spacing relative to $L$ roughly halves $\|\mathbf E\|$ and makes the
+900-constraint case reach $3\times10^{-5}$ after three passes. The exact per-pair
+sum of Section 9.2 gives errors of $10^{-5}$ for all of these but costs
+$O(N_c^2|\mathcal R|)$ (73 s for 3 600 constraints, against 1.4 s here).
 
 ## References
 

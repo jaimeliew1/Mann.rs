@@ -1,33 +1,14 @@
 use ndarray::prelude::*;
 
 use numpy::Complex32;
-use std::fmt::Debug;
-
-/// Various mathematical function implementations.
-use rayon::prelude::*;
 
 use crate::utilities::{bisect_positive, roll_1d_array, roll_3d_array};
-use crate::{Constraint, WindConstraint};
 
 pub struct SpectralImpulseResponse {
     pub impulse: Array3<Complex32>,
     pub kx: Array1<f32>,
     pub ky: Array1<f32>,
     pub kz: Array1<f32>,
-    xroll: isize,
-    yroll: isize,
-    zroll: isize,
-}
-
-pub struct CompressedSpectralImpulseResponse {
-    pub impulse: Array3<Complex32>,
-    pub kx: Array1<f32>,
-    pub ky: Array1<f32>,
-    pub kz: Array1<f32>,
-    xroll: isize,
-    yroll: isize,
-    zroll: isize,
-    pub indices: CompressionIndices,
 }
 
 #[derive(Clone, Debug)]
@@ -41,15 +22,6 @@ pub struct CompressionIndices {
     iymax: usize,
     izmax: usize,
 }
-
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct GridObservationNode {
-    pub indices: [usize; 3],
-    pub position: [f32; 3],
-    pub weight: f32,
-}
-
-pub(crate) type ObservationFootprint = Vec<GridObservationNode>;
 
 impl CompressionIndices {
     /// Returns the bounding `CompressionIndices` that encloses all given indices.
@@ -107,7 +79,7 @@ impl CompressionIndices {
 
 impl SpectralImpulseResponse {
     pub fn new(impulse: Array3<f32>, kx: Array1<f32>, ky: Array1<f32>, kz: Array1<f32>) -> Self {
-        let (Nx_exp, Ny_exp, Nz_exp): (usize, usize, usize) = (kx.len(), ky.len(), kz.len());
+        let (Nx_exp, Ny_exp): (usize, usize) = (kx.len(), ky.len());
         let (xroll, yroll, zroll): (isize, isize, isize) =
             ((&Nx_exp / 2) as isize, (&Ny_exp / 2) as isize, 0);
 
@@ -123,9 +95,6 @@ impl SpectralImpulseResponse {
             kx: kxs,
             ky: kys,
             kz: kzs,
-            xroll: xroll,
-            yroll: yroll,
-            zroll: zroll,
         }
     }
 
@@ -180,7 +149,7 @@ impl SpectralImpulseResponse {
                     .fold(f32::NEG_INFINITY, |acc, v| acc.max(*v))
                     >= impulse_thres * impulse_max
             })
-            .unwrap_or(Nx_exp);
+            .map_or(Nx_exp, |last| last + 1);
 
         let iymin: usize = self
             .impulse
@@ -200,7 +169,7 @@ impl SpectralImpulseResponse {
                     .fold(f32::NEG_INFINITY, |acc, v| acc.max(*v))
                     >= impulse_thres * impulse_max
             })
-            .unwrap_or(Ny_exp);
+            .map_or(Ny_exp, |last| last + 1);
 
         let izmax: usize = self
             .impulse
@@ -210,7 +179,7 @@ impl SpectralImpulseResponse {
                     .fold(f32::NEG_INFINITY, |acc, v| acc.max(*v))
                     >= impulse_thres * impulse_max
             })
-            .unwrap_or(Nz_exp);
+            .map_or(Nz_exp, |last| last + 1);
 
         CompressionIndices {
             Nx_exp: Nx_exp,
@@ -223,245 +192,94 @@ impl SpectralImpulseResponse {
             izmax: izmax,
         }
     }
-    pub fn compress(self, indices: CompressionIndices) -> CompressedSpectralImpulseResponse {
-        // println!("ixmin: {ixmin}, ixmax {ixmax}");
-        // println!("iymin: {iymin}, iymax {iymax}");
-        // println!("izmax: {izmax}");
-
-        let impulse: Array3<Complex32> = self
-            .impulse
-            .slice(s![
-                indices.ixmin..indices.ixmax,
-                indices.iymin..indices.iymax,
-                0..indices.izmax
-            ])
-            .to_owned();
-        // println!("hello3");
-        // let self.impulse: Array3<Complex32> = self.impulse;
-        // println!("hello4");
-
-        let kx: Array1<f32> = self.kx.slice(s![indices.ixmin..indices.ixmax]).to_owned();
-        let ky: Array1<f32> = self.ky.slice(s![indices.iymin..indices.iymax]).to_owned();
-        let kz: Array1<f32> = self.kz.slice(s![0..indices.izmax]).to_owned();
-
-        CompressedSpectralImpulseResponse {
-            impulse: impulse,
-            kx: kx,
-            ky: ky,
-            kz: kz,
-            xroll: self.xroll,
-            yroll: self.yroll,
-            zroll: self.zroll,
-            indices: indices,
-        }
-    }
 }
 
-impl CompressedSpectralImpulseResponse {
-    pub fn zero_pad_and_unroll_impulse(&self) -> Array3<Complex32> {
-        let mut out: Array3<Complex32> = Array3::zeros((
-            self.indices.Nx_exp,
-            self.indices.Ny_exp,
-            self.indices.Nz_exp,
-        ));
+/// Signed mode number and fft-order index of one retained mode along an axis.
+#[derive(Clone, Copy, Debug)]
+pub struct Mode {
+    pub index: usize,
+    pub signed: i64,
+}
 
-        out.slice_mut(s![
-            self.indices.ixmin..self.indices.ixmax,
-            self.indices.iymin..self.indices.iymax,
-            0..self.indices.izmax
-        ])
-        .assign(&self.impulse);
+/// Position of the kernel `(a, b)` among the six unique ones
+/// (UU, UV, UW, VV, VW, WW).
+pub fn kernel_index(a: usize, b: usize) -> usize {
+    [[0, 1, 2], [1, 3, 4], [2, 4, 5]][a][b]
+}
 
-        let out: Array3<Complex32> =
-            roll_3d_array(&out, &(-self.xroll), &(-self.yroll), &(-self.zroll));
+/// The six unique spectral correlation kernels restricted to the retained
+/// support, stored on the same `(x, y, z)` mode lists. Both the constraint
+/// matrix and the field correction are built from these kernels, so they are
+/// consistent for every compression level.
+pub struct RetainedSpectrum {
+    /// Real-space shape of the extended grid.
+    pub shape: [usize; 3],
+    pub x: Vec<Mode>,
+    pub y: Vec<Mode>,
+    pub z: Vec<Mode>,
+    pub kernels: [Array3<f32>; 6],
+}
+
+impl RetainedSpectrum {
+    /// `spectra` are fft-ordered `(Nx, Ny, Nz/2 + 1)` kernels and `indices`
+    /// the retained window of their `SpectralImpulseResponse` (rolled so that
+    /// index `r` is signed mode `r - N/2`).
+    pub fn new(spectra: &[Array3<f32>; 6], indices: &CompressionIndices) -> Self {
+        let (nx, ny, nzh) = spectra[0].dim();
+        let axis_modes = |range: std::ops::Range<usize>, n: usize| -> Vec<Mode> {
+            range
+                .map(|r| Mode {
+                    index: (r + n - n / 2) % n,
+                    signed: r as i64 - (n / 2) as i64,
+                })
+                .collect()
+        };
+        let x = axis_modes(indices.ixmin..indices.ixmax, nx);
+        let y = axis_modes(indices.iymin..indices.iymax, ny);
+        let z: Vec<Mode> = (0..indices.izmax)
+            .map(|i| Mode {
+                index: i,
+                signed: i as i64,
+            })
+            .collect();
+        let kernels = std::array::from_fn(|p| {
+            Array3::from_shape_fn((x.len(), y.len(), z.len()), |(i, j, k)| {
+                spectra[p][[x[i].index, y[j].index, z[k].index]]
+            })
+        });
+        RetainedSpectrum {
+            shape: [nx, ny, 2 * (nzh - 1)],
+            x,
+            y,
+            z,
+            kernels,
+        }
+    }
+
+    pub fn dim(&self) -> (usize, usize, usize) {
+        (self.x.len(), self.y.len(), self.z.len())
+    }
+
+    /// Multiplicity of z mode `iz` in the half spectrum: the conjugate half is
+    /// counted once, except for the zero and Nyquist planes.
+    pub fn z_weight(&self, iz: usize) -> f64 {
+        if self.z[iz].signed == 0 || 2 * iz == self.shape[2] {
+            1.0
+        } else {
+            2.0
+        }
+    }
+
+    /// Zero-pads values on the retained support into a full fft-ordered half
+    /// spectrum `(Nx, Ny, Nz/2 + 1)`.
+    pub fn embed<S>(&self, retained: &ArrayBase<S, Ix3>) -> Array3<Complex32>
+    where
+        S: ndarray::Data<Elem = Complex32>,
+    {
+        let mut out = Array3::zeros((self.shape[0], self.shape[1], self.shape[2] / 2 + 1));
+        for ((i, j, k), &value) in retained.indexed_iter() {
+            out[[self.x[i].index, self.y[j].index, self.z[k].index]] = value;
+        }
         out
-    }
-}
-
-pub(crate) fn spectral_superposition_linear(
-    constraints: &[WindConstraint],
-    footprints: &[ObservationFootprint],
-    impulses: &[CompressedSpectralImpulseResponse],
-    output_component: usize,
-    weights: &[f32],
-    parallel: bool,
-) -> CompressedSpectralImpulseResponse {
-    let base_impulse = &impulses[output_component * 3];
-    let (nx, ny, nz) = (
-        base_impulse.kx.len(),
-        base_impulse.ky.len(),
-        base_impulse.kz.len(),
-    );
-    let kx_mesh = Array3::from_shape_fn((nx, ny, nz), |(i, _, _)| {
-        Complex32::new(base_impulse.kx[i], 0.0)
-    });
-    let ky_mesh = Array3::from_shape_fn((nx, ny, nz), |(_, j, _)| {
-        Complex32::new(base_impulse.ky[j], 0.0)
-    });
-    let kz_mesh = Array3::from_shape_fn((nx, ny, nz), |(_, _, k)| {
-        Complex32::new(base_impulse.kz[k], 0.0)
-    });
-    let two_pi_i = Complex32::new(0.0, -2.0 * std::f32::consts::PI);
-
-    let add_observation = |accumulator: &mut Array3<Complex32>,
-                           constraint: &WindConstraint,
-                           footprint: &ObservationFootprint,
-                           weight: f32| {
-        let response = &impulses[output_component * 3].impulse * constraint.coefficients[0]
-            + &impulses[output_component * 3 + 1].impulse * constraint.coefficients[1]
-            + &impulses[output_component * 3 + 2].impulse * constraint.coefficients[2];
-        let mut phase = Array3::<Complex32>::zeros((nx, ny, nz));
-        for node in footprint {
-            let node_phase = (two_pi_i
-                * (&kx_mesh * node.position[0]
-                    + &ky_mesh * node.position[1]
-                    + &kz_mesh * node.position[2]))
-                .mapv(|value| value.exp());
-            phase += &(node_phase * node.weight);
-        }
-        *accumulator += &(&phase * &(response * weight));
-    };
-
-    let impulse = if parallel {
-        constraints
-            .iter()
-            .zip(weights.iter())
-            .zip(footprints.iter())
-            .par_bridge()
-            .fold(
-                || Array3::<Complex32>::zeros((nx, ny, nz)),
-                |mut accumulator, ((constraint, &weight), footprint)| {
-                    add_observation(&mut accumulator, constraint, footprint, weight);
-                    accumulator
-                },
-            )
-            .reduce(
-                || Array3::<Complex32>::zeros((nx, ny, nz)),
-                |mut accumulator, partial| {
-                    accumulator += &partial;
-                    accumulator
-                },
-            )
-    } else {
-        let mut accumulator = Array3::<Complex32>::zeros((nx, ny, nz));
-        for ((constraint, &weight), footprint) in constraints
-            .iter()
-            .zip(weights.iter())
-            .zip(footprints.iter())
-        {
-            add_observation(&mut accumulator, constraint, footprint, weight);
-        }
-        accumulator
-    };
-
-    CompressedSpectralImpulseResponse {
-        impulse,
-        kx: base_impulse.kx.clone(),
-        ky: base_impulse.ky.clone(),
-        kz: base_impulse.kz.clone(),
-        xroll: base_impulse.xroll,
-        yroll: base_impulse.yroll,
-        zroll: base_impulse.zroll,
-        indices: base_impulse.indices.clone(),
-    }
-}
-
-pub fn spectral_superposition_ser<I2>(
-    constraints: &Vec<Constraint>,
-    impulse_u: &CompressedSpectralImpulseResponse,
-    weights: I2,
-) -> CompressedSpectralImpulseResponse
-where
-    I2: IntoIterator<Item = f32>,
-{
-    let (nx, ny, nz) = (impulse_u.kx.len(), impulse_u.ky.len(), impulse_u.kz.len());
-    let mut kx_mesh: Array3<Complex32> = Array3::zeros((nx, ny, nz));
-    let mut ky_mesh: Array3<Complex32> = Array3::zeros((nx, ny, nz));
-    let mut kz_mesh: Array3<Complex32> = Array3::zeros((nx, ny, nz));
-    for i in 0..nx {
-        for j in 0..ny {
-            for k in 0..nz {
-                kx_mesh[[i, j, k]] = Complex32::new(impulse_u.kx[i], 0.0);
-                ky_mesh[[i, j, k]] = Complex32::new(impulse_u.ky[j], 0.0);
-                kz_mesh[[i, j, k]] = Complex32::new(impulse_u.kz[k], 0.0);
-            }
-        }
-    }
-
-    let two_pi_i = Complex32::new(0.0, -2.0 * std::f32::consts::PI);
-
-    let U_f = constraints.iter().zip(weights).fold(
-        Array3::<Complex32>::zeros((nx, ny, nz)),
-        |mut acc, (c, w)| {
-            let phase: Array3<Complex32> =
-                (two_pi_i * (&kx_mesh * c.x + &ky_mesh * c.y + &kz_mesh * c.z)).mapv(|x| x.exp());
-
-            acc += &(&phase * (&impulse_u.impulse * w));
-            acc
-        },
-    );
-
-    CompressedSpectralImpulseResponse {
-        impulse: U_f,
-        kx: impulse_u.kx.clone(),
-        ky: impulse_u.ky.clone(),
-        kz: impulse_u.kz.clone(),
-        xroll: impulse_u.xroll,
-        yroll: impulse_u.yroll,
-        zroll: impulse_u.zroll,
-        indices: impulse_u.indices.clone(),
-    }
-}
-
-pub fn spectral_superposition_par(
-    constraints: &Vec<Constraint>,
-    impulse_u: &CompressedSpectralImpulseResponse,
-    weights: &Vec<f32>,
-) -> CompressedSpectralImpulseResponse {
-    let (nx, ny, nz) = (impulse_u.kx.len(), impulse_u.ky.len(), impulse_u.kz.len());
-    let mut kx_mesh: Array3<Complex32> = Array3::zeros((nx, ny, nz));
-    let mut ky_mesh: Array3<Complex32> = Array3::zeros((nx, ny, nz));
-    let mut kz_mesh: Array3<Complex32> = Array3::zeros((nx, ny, nz));
-    for i in 0..nx {
-        for j in 0..ny {
-            for k in 0..nz {
-                kx_mesh[[i, j, k]] = Complex32::new(impulse_u.kx[i], 0.0);
-                ky_mesh[[i, j, k]] = Complex32::new(impulse_u.ky[j], 0.0);
-                kz_mesh[[i, j, k]] = Complex32::new(impulse_u.kz[k], 0.0);
-            }
-        }
-    }
-
-    let two_pi_i = Complex32::new(0.0, -2.0 * std::f32::consts::PI);
-
-    let U_f = constraints
-        .iter()
-        .zip(weights)
-        .par_bridge()
-        .fold(
-            || Array3::<Complex32>::zeros((nx, ny, nz)),
-            |mut acc, (c, w)| {
-                acc += &(&(two_pi_i * (&kx_mesh * c.x + &ky_mesh * c.y + &kz_mesh * c.z))
-                    .mapv(|x| x.exp())
-                    * (&impulse_u.impulse * *w));
-                acc
-            },
-        )
-        .reduce(
-            || Array3::<Complex32>::zeros((nx, ny, nz)),
-            |mut acc, v| {
-                acc += &v;
-                acc
-            },
-        );
-    CompressedSpectralImpulseResponse {
-        impulse: U_f,
-        kx: impulse_u.kx.clone(),
-        ky: impulse_u.ky.clone(),
-        kz: impulse_u.kz.clone(),
-        xroll: impulse_u.xroll,
-        yroll: impulse_u.yroll,
-        zroll: impulse_u.zroll,
-        indices: impulse_u.indices.clone(),
     }
 }

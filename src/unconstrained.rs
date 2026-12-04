@@ -36,6 +36,15 @@ impl StencilParams {
         )
     }
 
+    /// Returns the grid spacing, which the aperiodic extension does not change.
+    pub fn spacing(&self) -> [f32; 3] {
+        [
+            self.Lx / self.Nx as f32,
+            self.Ly / self.Ny as f32,
+            self.Lz / self.Nz as f32,
+        ]
+    }
+
     pub fn linear_wave_numbers(&self) -> (Array1<f32>, Array1<f32>, Array1<f32>) {
         let kxs: Array1<f32> = fftfreq(self.Nx, self.Lx / self.Nx as f32);
         let kys: Array1<f32> = fftfreq(self.Ny, self.Ly / self.Ny as f32);
@@ -285,11 +294,7 @@ impl Stencil {
     }
 
     /// Returns one component of the spectral covariance tensor `D * D^T`.
-    pub fn spectral_covariance_grid(
-        &self,
-        component_a: usize,
-        component_b: usize,
-    ) -> Array3<f32> {
+    pub fn spectral_covariance_grid(&self, component_a: usize, component_b: usize) -> Array3<f32> {
         let (nx, ny, nz_half, _, _) = self.stencil.dim();
         let mut covariance = Array3::<f32>::zeros((nx, ny, nz_half));
 

@@ -23,7 +23,9 @@ IMAGE_FN = Path(__file__).parent / "mona_lisa.webp"
 ae, L, gamma = 0.05, 30, 3.9
 Lx, Ly, Lz = 1000, 1000, 1000
 Nx, Ny, Nz = 128, 64, 64
-RES = 60
+# One pixel per grid node in the y-z plane: constraints on grid nodes are
+# applied with a single FFT, which makes thousands of them cheap.
+RES = Ny
 
 
 def encode_image_as_constraint_field(
@@ -48,7 +50,8 @@ def encode_image_as_constraint_field(
     Lz : float
         Z dimension of the domain
     resolution : int, default=60
-        Resolution to resize the image to (creates resolution x resolution grid)
+        Resolution to resize the image to (creates resolution x resolution grid).
+        Use the number of grid points so that pixels sit on grid nodes.
     intensity_scale : float, default=5
         Scaling factor for the constraint intensities
 
@@ -66,8 +69,8 @@ def encode_image_as_constraint_field(
 
     # Convert image pixels to constraints
     constraints: list[Constraint] = []
-    y_coords: np.ndarray = np.linspace(0, Ly, resolution, endpoint=False)
-    z_coords: np.ndarray = np.linspace(0, Lz, resolution, endpoint=False)
+    y_coords: np.ndarray = np.arange(resolution) * Ly / resolution
+    z_coords: np.ndarray = np.arange(resolution) * Lz / resolution
 
     for i, y in enumerate(y_coords):
         for j, z in enumerate(z_coords):
