@@ -73,8 +73,8 @@ def encode_image_as_constraint_field(
 
     # Convert image pixels to constraints
     constraints: list[Constraint] = []
-    y_coords: np.ndarray = np.arange(resolution) * Ly / resolution
-    z_coords: np.ndarray = np.arange(resolution) * Lz / resolution
+    y_coords: np.ndarray = np.linspace(0, Ly * (Ny - 1) / Ny, resolution)
+    z_coords: np.ndarray = np.linspace(0, Lz * (Nz - 1) / Ny, resolution)
 
     for i, y in enumerate(y_coords):
         for j, z in enumerate(z_coords):
@@ -90,7 +90,7 @@ if __name__ == "__main__":
     print(f"Generating turbulence stencil with {len(constraints)} constraints...")
     stencil = (
         Stencil(L=L, gamma=gamma, Nx=Nx, Ny=Ny, Nz=Nz, Lx=Lx, Ly=Ly, Lz=Lz)
-        .constrain(constraints, spectral_compression_target=0.5)
+        .constrain(constraints, spectral_compression_target=0.1)
         .build()
     )
 
