@@ -60,9 +60,9 @@ mann_params = {
 
 # Define constraints
 constraints = [
-    Constraint(x=1000.0, y=0.0, z=100.0, u=8.5),
-    Constraint(x=2000.0, y=0.0, z=100.0, u=8.3),
-    Constraint(x=3000.0, y=0.0, z=100.0, u=8.1),
+    Constraint.velocity(x=1000.0, y=0.0, z=100.0, u=8.5),
+    Constraint.velocity(x=2000.0, y=0.0, z=100.0, u=8.3),
+    Constraint.velocity(x=3000.0, y=0.0, z=100.0, u=8.1),
 ]
 
 # Build constrained stencil once (expensive operation)
@@ -83,29 +83,43 @@ At a grid location, you can constrain any combination of the three velocity
 components:
 
 ```python
-Constraint(x=1000.0, y=0.0, z=100.0, u=8.5, v=0.2, w=-0.1)
+Constraint.velocity(x=1000.0, y=0.0, z=100.0, u=8.5, v=0.2, w=-0.1)
 ```
 
-A scalar observation fixes the projection `n . (u, v, w)` of the velocity on a
-direction `n`. For a LiDAR beam use `Constraint.los`, which takes the azimuth
-measured from +x toward +y and the elevation above the horizontal, both in
-degrees, and the measured velocity along the beam:
+Omitted components are unconstrained. `Constraint(x=..., y=..., z=..., u=...)`
+also remains available for velocity constraints.
+
+An LOS observation fixes the projection `n . (u, v, w)` of the velocity on a
+unit direction `n`:
 
 ```python
-Constraint.los(x=1000.0, y=200.0, z=100.0, azimuth_deg=30.0, elevation_deg=5.0, value=-1.2)
+Constraint.los(
+    x=1000.0, y=200.0, z=100.0,
+    direction=(0.8, 0.6, 0.0), value=-1.2,
+)
 ```
 
 The beam direction points outward from the instrument and there is no sign
 argument. If the instrument reports a radial velocity that is positive toward
-it, pass the negated measurement. Any other projection can be given with
-`direction=(nx, ny, nz)` and `value`; the direction is normalized and the value
-rescaled with it (`coefficients=` is a synonym of `direction=`). The values
-`u`, `v` and `w` are shorthands for the axis directions and can be combined at
-one point.
+it, pass the negated measurement. `direction` must be a unit vector (within
+1e-6); `value` is the velocity along that direction.
 
-```python
-Constraint(x=1000.0, y=200.0, z=100.0, direction=(0.8, 0.6, 0.0), value=8.5)
+The same constraints can be specified in a TOML input file:
+
+```toml
+[constraint_spec]
+constraints = [
+    { x = 1000, y = 0, z = 100, u = 8.5 },
+    { type = "velocity", x = 2000, y = 0, z = 100, u = 8.3, v = 0.2 },
+    { type = "los", x = 1500, y = 0, z = 100, direction = [0.8, 0.6, 0.0], value = -1.2 },
+]
 ```
+
+The type defaults to `"velocity"` when omitted; LOS entries require `type = "los"`.
+Existing LOS calls that passed `azimuth_deg` and `elevation_deg` directly to
+`Constraint.los` should first convert them with `Constraint.los_direction`.
+Direct `Constraint(..., direction=..., value=...)` and `coefficients=...`
+should be replaced by `Constraint.los(..., direction=..., value=...)`.
 
 Constraints are deterministic point observations. If constraining turbulence
 fluctuations, subtract the mean-wind contribution from measured LOS velocities
@@ -117,17 +131,17 @@ values, a zero direction, a `corr_thres` below zero and a compression target
 outside `[0, 1)` raise a `ValueError`.
 
 `Constraint.los_direction(azimuth_deg, elevation_deg)` returns the unit beam
-vector, which is what is needed to place a gate at `lidar + range * direction`
-and to subtract the mean-wind projection `direction . U_mean`.
+vector, with azimuth measured from +x toward +y and elevation above the
+horizontal. It can be passed to `Constraint.los`, used to place a gate at
+`lidar + range * direction`, and used to subtract `direction . U_mean`.
 
 An executable CSV-based example with sample data is available in
 [`examples/example_06_lidar_los_constraints.py`](../../examples/example_06_lidar_los_constraints.py)
 and [`examples/lidar_los_sample.csv`](../../examples/lidar_los_sample.csv). It
 builds the constraints with `Constraint.los`, generates a box and reports the fit
-of every gate, both by sampling the box (the gates are on grid nodes) and with
-`StencilInstance.constraint_errors`, which evaluates the Fourier observation and
-therefore also covers gates between grid nodes. Sampling the returned box with
-trilinear interpolation would not be a valid check for such gates.
+of gates between grid nodes using `StencilInstance.constraint_errors`, which
+evaluates the Fourier observation on the extended field. Sampling the returned
+box with trilinear interpolation would not be a valid check for such gates.
 
 ### Constraint positions, exactness and cost
 

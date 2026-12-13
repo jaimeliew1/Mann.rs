@@ -104,9 +104,9 @@ mann_params = {
     "Nz": 32,
 }
 constraints = [
-    Constraint(x=1000.0, y=0.0, z=100.0, u=8.5),
-    Constraint(x=2000.0, y=0.0, z=100.0, u=8.3),
-    Constraint(x=3000.0, y=0.0, z=100.0, u=8.1),
+    Constraint.velocity(x=1000.0, y=0.0, z=100.0, u=8.5),
+    Constraint.velocity(x=2000.0, y=0.0, z=100.0, u=8.3),
+    Constraint.velocity(x=3000.0, y=0.0, z=100.0, u=8.1),
 ]
 stencil = Stencil(**mann_params).constrain(constraints).build()
 ```
@@ -114,7 +114,7 @@ stencil = Stencil(**mann_params).constrain(constraints).build()
 Each constraint specifies a position and the desired streamwise velocity:
 
 ```python
-constraint = Constraint(
+constraint = Constraint.velocity(
     x=1000.0,    # x-position (m)
     y=0.0,       # y-position (m)
     z=100.0,     # z-position (m)
@@ -217,9 +217,9 @@ mann_params = {
 
 # Define constraint points
 constraints = [
-    Constraint(x=1000.0, y=0.0, z=100.0, u=8.5),
-    Constraint(x=2000.0, y=0.0, z=100.0, u=8.3),
-    Constraint(x=3000.0, y=0.0, z=100.0, u=8.1),
+    Constraint.velocity(x=1000.0, y=0.0, z=100.0, u=8.5),
+    Constraint.velocity(x=2000.0, y=0.0, z=100.0, u=8.3),
+    Constraint.velocity(x=3000.0, y=0.0, z=100.0, u=8.1),
 ]
 
 ae, seed = 0.2, 1234

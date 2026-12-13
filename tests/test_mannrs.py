@@ -324,11 +324,11 @@ def test_vector_and_linear_constraints():
             v=-0.25,
             w=0.1,
         ),
-        Constraint(
+        Constraint.los(
             x=2 * x_step,
             y=y_step,
             z=z_step,
-            coefficients=(0.8, 0.6, 0.0),
+            direction=(0.8, 0.6, 0.0),
             value=0.2,
         ),
     ]
@@ -363,11 +363,11 @@ def test_constraint_requires_valid_observation():
     with pytest.raises(ValueError):
         Constraint(x=0.0, y=0.0, z=0.0)
     with pytest.raises(ValueError):
-        Constraint(
+        Constraint.los(
             x=0.0,
             y=0.0,
             z=0.0,
-            coefficients=(0.0, 0.0, 0.0),
+            direction=(0.0, 0.0, 0.0),
             value=1.0,
         )
 
@@ -384,15 +384,12 @@ def test_only_the_position_may_be_positional():
 
 def test_constraint_forms_map_to_observation_rows():
     at = dict(x=1.0, y=2.0, z=3.0)
-    assert Constraint(**at, u=1.0, w=3.0).to_observation_rows() == [
+    assert Constraint.velocity(**at, u=1.0, w=3.0).to_observation_rows() == [
         (1.0, 2.0, 3.0, 1.0, 0.0, 0.0, 1.0),
         (1.0, 2.0, 3.0, 0.0, 0.0, 1.0, 3.0),
     ]
-    legacy = Constraint(**at, coefficients=(0.0, 3.0, 4.0), value=10.0)
-    direction = Constraint(**at, direction=(0.0, 3.0, 4.0), value=10.0)
-    assert legacy.to_observation_rows() == direction.to_observation_rows()
-
-    los = Constraint.los(**at, azimuth_deg=90.0, elevation_deg=30.0, value=5.0)
+    direction = Constraint.los_direction(90.0, 30.0)
+    los = Constraint.los(**at, direction=direction, value=5.0)
     (row,) = los.to_observation_rows()
     assert np.allclose(row[3:6], (0.0, np.cos(np.radians(30)), 0.5), atol=1e-12)
     assert row[6] == 5.0
@@ -403,18 +400,14 @@ def test_constraint_forms_map_to_observation_rows():
     [
         dict(x=np.nan, y=0.0, z=0.0, u=1.0),
         dict(x=0.0, y=0.0, z=0.0, u=np.inf),
-        dict(x=0.0, y=0.0, z=0.0, direction=(np.nan, 0.0, 1.0), value=1.0),
-        dict(x=0.0, y=0.0, z=0.0, direction=(0.0, 0.0, 0.0), value=1.0),
-        dict(x=0.0, y=0.0, z=0.0, direction=(1.0, 0.0, 0.0)),
-        dict(x=0.0, y=0.0, z=0.0, u=1.0, direction=(1.0, 0.0, 0.0), value=1.0),
-        dict(
-            x=0.0,
-            y=0.0,
-            z=0.0,
-            direction=(1.0, 0.0, 0.0),
-            coefficients=(1.0, 0.0, 0.0),
-            value=1.0,
-        ),
+        dict(type="los", x=0.0, y=0.0, z=0.0, direction=(np.nan, 0.0, 1.0), value=1.0),
+        dict(type="los", x=0.0, y=0.0, z=0.0, direction=(0.0, 0.0, 0.0), value=1.0),
+        dict(type="los", x=0.0, y=0.0, z=0.0, direction=(0.0, 3.0, 4.0), value=1.0),
+        dict(type="los", x=0.0, y=0.0, z=0.0, direction=(1.0, 0.0, 0.0)),
+        dict(type="los", x=0.0, y=0.0, z=0.0, u=1.0, direction=(1.0, 0.0, 0.0), value=1.0),
+        dict(x=0.0, y=0.0, z=0.0, direction=(1.0, 0.0, 0.0), value=1.0),
+        dict(type="unknown", x=0.0, y=0.0, z=0.0, u=1.0),
+        dict(type="los", x=0.0, y=0.0, z=0.0, coefficients=(1.0, 0.0, 0.0), value=1.0),
     ],
 )
 def test_invalid_constraints_are_rejected(kwargs):
@@ -436,25 +429,41 @@ def test_invalid_thresholds_are_rejected(kwargs):
         Stencil(**params).constrain(constraints, **kwargs)
 
 
-def test_unscaled_direction_gives_the_same_field():
-    at = dict(x=50.0, y=100.0, z=100.0)
-    fields = []
-    for scale in (1.0, 3.0):
-        constraint = Constraint(**at, direction=(0.0, 3.0 * scale, 4.0 * scale), value=10.0 * scale)
-        wind = (
-            Stencil(**params, parallel=False)
-            .constrain([constraint], spectral_compression_target=0.0)
-            .build()
-            .turbulence(ae, seed, parallel=False)
-        )
-        fields.append(wind.V)
-    assert np.allclose(*fields, atol=1e-5)
+def test_constraint_types_in_toml(tmp_path):
+    data = {
+        "stencil_spec": params,
+        "constraint_spec": {
+            "constraints": [
+                dict(x=25.0, y=25.0, z=25.0, u=0.5),
+                dict(type="velocity", x=50.0, y=25.0, z=25.0, v=-0.2),
+                dict(type="los", x=75.0, y=25.0, z=25.0, direction=[0.8, 0.6, 0.0], value=0.3),
+            ]
+        },
+    }
+    path = tmp_path / "constraints.toml"
+    path.write_text(toml.dumps(data))
+    stencil = Stencil.from_toml(path)
+    assert [c.type for c in stencil.constraint_spec.constraints] == ["velocity", "velocity", "los"]
+    built = stencil.build(parallel=False)
+    assert np.max(np.abs(built.constraint_errors(ae, seed, parallel=False))) < 1e-4
+
+    for constraint_type in ("typo", None):
+        los = data["constraint_spec"]["constraints"][2]
+        if constraint_type is None:
+            del los["type"]
+        else:
+            los["type"] = constraint_type
+        path.write_text(toml.dumps(data))
+        with pytest.raises(ValueError):
+            Stencil.from_toml(path)
 
 
 def test_los_constraint_is_met_on_the_grid():
     dx = params["Lx"] / params["Nx"]
     constraint = Constraint.los(
-        4 * dx, 5 * dx, 6 * dx, azimuth_deg=120.0, elevation_deg=25.0, value=-1.5
+        4 * dx, 5 * dx, 6 * dx,
+        direction=Constraint.los_direction(120.0, 25.0),
+        value=-1.5,
     )
     wind = (
         Stencil(**params, parallel=False)
@@ -510,11 +519,11 @@ def test_off_grid_constraint_observation_is_preserved():
         Stencil(**params, aperiodic_y=False, aperiodic_z=False)
         .constrain(
             [
-                Constraint(
+                Constraint.los(
                     x=point[0],
                     y=point[1],
                     z=point[2],
-                    coefficients=coefficients,
+                    direction=coefficients,
                     value=target,
                 )
             ],
@@ -570,7 +579,7 @@ def test_off_grid_los_scan_is_met_by_the_fourier_observation():
     for azimuth, elevation, distance, value in gates:
         beam = np.array(Constraint.los_direction(azimuth, elevation))
         x, y, z = lidar + distance * beam
-        constraints.append(Constraint.los(x, y, z, azimuth, elevation, value))
+        constraints.append(Constraint.los(x, y, z, direction=beam, value=value))
         beams.append(beam)
 
     stencil = (

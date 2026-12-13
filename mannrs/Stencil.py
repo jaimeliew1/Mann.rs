@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from time import perf_counter
-from math import cos, radians, sin
+from math import cos, hypot, isclose, radians, sin
 from typing import Annotated, Literal, Optional, Union
 
 import numpy as np
@@ -277,18 +277,16 @@ class ConstraintSpec(BaseModel, extra="allow"):
     slowly or not at all; check `StencilInstance.constraint_errors`."""
 
 
-class Constraint(BaseModel, extra="allow"):
+class Constraint(BaseModel, extra="forbid"):
     """
-    One or more linear velocity constraints at a specific point in space.
+    A velocity or line-of-sight constraint at a specific point in space.
 
-    A constraint fixes the projection `direction . (u, v, w)` of the velocity at
-    `(x, y, z)` to `value`. `u`, `v` and `w` are shorthands for the axis
-    directions and may be combined at one point; they, like every other field
-    except the position, are keyword-only: `Constraint(x, y, z, u=8.5)`. `direction` is normalized
-    (`value` is rescaled with it), and `coefficients` is a synonym of it. Use
-    `Constraint.los` for lidar beams.
+    Use `Constraint.velocity` for one or more velocity components, or
+    `Constraint.los` for the velocity projected along a unit direction.
+    Direct construction without a type defaults to a velocity constraint.
     """
 
+    type: Literal["velocity", "los"] = "velocity"
     x: Finite
     """X-coordinate of the constraint point (m)."""
     y: Finite
@@ -302,11 +300,9 @@ class Constraint(BaseModel, extra="allow"):
     w: Optional[Finite] = None
     """Desired vertical velocity (m/s)."""
     direction: Optional[Vector3] = None
-    """Direction `n` of the observed velocity projection `n . (u, v, w)`."""
-    coefficients: Optional[Vector3] = None
-    """Synonym of `direction`."""
+    """Unit direction `n` of the observed velocity projection `n . (u, v, w)`."""
     value: Optional[Finite] = None
-    """Desired value of the projection onto `direction` (m/s)."""
+    """Desired velocity along `direction` (m/s)."""
 
     def __init__(self, *args, **kwargs):
         if args:
@@ -317,6 +313,16 @@ class Constraint(BaseModel, extra="allow"):
                 )
             kwargs = {**dict(zip(("x", "y", "z"), args)), **kwargs}
         super().__init__(**kwargs)
+
+    @classmethod
+    def velocity(
+        cls, x: float, y: float, z: float, *,
+        u: Optional[float] = None,
+        v: Optional[float] = None,
+        w: Optional[float] = None,
+    ) -> Constraint:
+        """Constrain any supplied velocity components at a point."""
+        return cls(x=x, y=y, z=z, type="velocity", u=u, v=v, w=w)
 
     @staticmethod
     def los_direction(azimuth_deg: float, elevation_deg: float) -> Vector3:
@@ -337,51 +343,44 @@ class Constraint(BaseModel, extra="allow"):
         x: float,
         y: float,
         z: float,
-        azimuth_deg: float,
-        elevation_deg: float,
+        *,
+        direction: Vector3,
         value: float,
     ) -> Constraint:
         """
-        Line-of-sight projection of a beam pointing outward from the lidar (see
-        `los_direction`).
+        Constrain the velocity along a unit line-of-sight direction.
 
-        `value` is the velocity along the beam with the mean wind already
-        subtracted. There is no sign argument: a radial velocity that is
-        positive toward the instrument must be negated before it is passed.
+        For a beam pointing outward from the lidar, `value` is positive away
+        from the instrument and has the mean wind already subtracted.
         """
-        direction = cls.los_direction(azimuth_deg, elevation_deg)
-        return cls(x=x, y=y, z=z, direction=direction, value=value)
-
-    @property
-    def _weights(self) -> Optional[Vector3]:
-        return self.direction if self.direction is not None else self.coefficients
+        return cls(x=x, y=y, z=z, type="los", direction=direction, value=value)
 
     @model_validator(mode="after")
     def validate_observation(self) -> Constraint:
         component_values = (self.u, self.v, self.w)
         has_component_values = any(value is not None for value in component_values)
-        has_value = self.value is not None
-
-        if self.direction is not None and self.coefficients is not None:
-            raise ValueError("use either direction or coefficients, not both")
-        if self._weights is not None or has_value:
-            if self._weights is None or not has_value:
-                raise ValueError("direction and value must be provided together")
+        if self.type == "los":
             if has_component_values:
-                raise ValueError("use either component values or a linear observation")
-            if not any(self._weights):
-                raise ValueError("observation direction cannot be zero")
-        elif not has_component_values:
-            raise ValueError("provide at least one of u, v, w, or a direction and value")
+                raise ValueError("LOS constraints cannot include velocity components")
+            if self.direction is None or self.value is None:
+                raise ValueError("LOS constraints require direction and value")
+            if not isclose(hypot(*self.direction), 1.0, rel_tol=1e-6, abs_tol=1e-6):
+                raise ValueError("LOS direction must be a unit vector")
+        else:
+            if self.direction is not None or self.value is not None:
+                raise ValueError("velocity constraints cannot include direction or value")
+            if not has_component_values:
+                raise ValueError("provide at least one of u, v, or w")
 
         return self
 
     def to_observation_rows(
         self,
     ) -> list[tuple[float, float, float, float, float, float, float]]:
-        if self._weights is not None:
+        if self.type == "los":
+            assert self.direction is not None
             assert self.value is not None
-            return [(self.x, self.y, self.z, *self._weights, self.value)]
+            return [(self.x, self.y, self.z, *self.direction, self.value)]
 
         rows = []
         if self.u is not None:
