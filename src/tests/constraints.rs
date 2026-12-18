@@ -27,7 +27,6 @@ fn test_constrained_stencil_preserves_constraint_point() {
         stencil.clone(),
         vec![constraint],
         ConstraintOptions {
-            correlation_threshold: 0.0,
             spectral_compression_target: 0.0,
             refinement_iterations: 5,
         },

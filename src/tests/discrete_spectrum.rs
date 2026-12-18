@@ -394,7 +394,6 @@ fn constrained_field_has_the_conditional_mean_and_covariance() {
             stencil.clone(),
             constraints,
             ConstraintOptions {
-                correlation_threshold: 0.0,
                 spectral_compression_target: 0.0,
                 refinement_iterations: 0,
             },

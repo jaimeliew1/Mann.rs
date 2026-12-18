@@ -42,11 +42,15 @@ CONSTRAINTS = [
 
 def main() -> None:
     stencil = Stencil(**MANN_PARAMS).constrain(CONSTRAINTS).build()
-    boxes = [stencil.turbulence(AE, seed) for seed in SEEDS]
+    results = [stencil.turbulence_with_diagnostics(AE, seed) for seed in SEEDS]
+    boxes = [box for box, _ in results]
 
     # One error per measured component, in the order the constraints were given.
-    errors = stencil.constraint_errors(AE, seed=0)
-    print(f"{len(errors)} measured components, largest error {np.abs(errors).max():.1e} m/s")
+    constraint_diagnostics = results[0][1].constraints
+    print(
+        f"{len(constraint_diagnostics.errors)} measured components, "
+        f"largest error {constraint_diagnostics.max_abs_error:.1e} m/s"
+    )
 
     ix = np.argmin(np.abs(boxes[0].x - MAST_X))
     iy = np.argmin(np.abs(boxes[0].y - MAST_Y))

@@ -62,8 +62,9 @@ def constraint_line():
     constraints = [Constraint.velocity(x=x, y=y, z=z, u=u) for x, u in zip(x_c, u_c)]
 
     stencil = Stencil(**LINE_PARAMS).constrain(constraints).build()
-    boxes = [stencil.turbulence(LINE_AE, seed) for seed in LINE_SEEDS]
-    worst = max(np.abs(stencil.constraint_errors(LINE_AE, s)).max() for s in LINE_SEEDS)
+    results = [stencil.turbulence_with_diagnostics(LINE_AE, seed) for seed in LINE_SEEDS]
+    boxes = [box for box, _ in results]
+    worst = max(diag.constraints.max_abs_error for _, diag in results)
     if worst > 1e-3:
         raise RuntimeError(f"constraints are not met (largest error {worst:.1e} m/s)")
 
@@ -111,8 +112,8 @@ def image_in_the_wind():
     ]
 
     stencil = Stencil(**IMAGE_PARAMS).constrain(constraints).build()
-    wind = stencil.turbulence(IMAGE_AE, IMAGE_SEED)
-    worst = np.abs(stencil.constraint_errors(IMAGE_AE, IMAGE_SEED)).max()
+    wind, diag = stencil.turbulence_with_diagnostics(IMAGE_AE, IMAGE_SEED)
+    worst = diag.constraints.max_abs_error
     if worst > 1e-3:
         raise RuntimeError(f"constraints are not met (largest error {worst:.1e} m/s)")
 
