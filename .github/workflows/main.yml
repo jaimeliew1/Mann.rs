@@ -1,123 +1,210 @@
-
-name: Build Python Wheels
+name: Build and test Python wheels
 
 on:
   push:
     branches:
       - master
       - dev
+    tags:
+      - "*"
   pull_request:
     branches:
       - master
       - dev
   workflow_dispatch:
 
-jobs:
+permissions:
+  contents: read
 
+env:
+  # Python versions the wheels are built for and tested on.
+  PYTHON_VERSIONS: |
+    3.9
+    3.10
+    3.11
+    3.12
+    3.13
+    3.14
+
+jobs:
   # ============================================================
-  # LINUX BUILDS — manylinux (recommended)
+  # BUILD — one wheel per Python version, per platform
   # ============================================================
   linux:
-    runs-on: ubuntu-latest
-
-    container:
-      image: quay.io/pypa/manylinux_2_28_x86_64
-
+    runs-on: ${{ matrix.platform.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        platform:
+          - runner: ubuntu-latest
+            target: x86_64
+          - runner: ubuntu-24.04-arm
+            target: aarch64
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Make build script executable
-        run: chmod +x ci/build_linux.sh
-
+      - uses: actions/checkout@v6
       - name: Build wheels (manylinux)
-        run: ./ci/build_linux.sh
-
-      - name: Upload Linux wheels
-        uses: actions/upload-artifact@v4
+        uses: PyO3/maturin-action@v1
         with:
-          name: wheels-linux
-          path: wheelhouse/*
-          retention-days: 1
+          target: ${{ matrix.platform.target }}
+          args: --release --out dist --find-interpreter
+          sccache: ${{ !startsWith(github.ref, 'refs/tags/') }}
+          manylinux: auto
+      - uses: actions/upload-artifact@v6
+        with:
+          name: wheels-linux-${{ matrix.platform.target }}
+          path: dist
 
-  # ============================================================
-  # WINDOWS BUILDS — run your script directly
-  # ============================================================
   windows:
     runs-on: windows-latest
-
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      # --------------------------------------------------------
-      # 🛠️ Run your Windows build script (includes all setup)
-      # --------------------------------------------------------
-      - name: Run Windows build script
-        run: ci\build_windows.bat
-        shell: cmd
-
-      # --------------------------------------------------------
-      # 📦 Upload built wheels
-      # --------------------------------------------------------
-      - name: Upload Windows wheels
-        uses: actions/upload-artifact@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
         with:
-          name: wheels-windows
-          path: wheelhouse/*
-          retention-days: 1
+          python-version: ${{ env.PYTHON_VERSIONS }}
+          architecture: x64
+      - name: Build wheels
+        uses: PyO3/maturin-action@v1
+        with:
+          target: x64
+          args: --release --out dist --find-interpreter
+          sccache: ${{ !startsWith(github.ref, 'refs/tags/') }}
+      - uses: actions/upload-artifact@v6
+        with:
+          name: wheels-windows-x64
+          path: dist
 
-  # ============================================================
-  # MACOS BUILDS — universal2 wheels (Intel + Apple Silicon)
-  # ============================================================
   macos:
-    runs-on: macos-latest
-
+    runs-on: ${{ matrix.platform.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        platform:
+          - runner: macos-15-intel
+            target: x86_64
+          - runner: macos-latest
+            target: aarch64
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Make build script executable
-        run: chmod +x ci/build_macos.sh
-
-      - name: Build wheels (macOS)
-        run: ./ci/build_macos.sh
-
-      - name: Upload macOS wheels
-        uses: actions/upload-artifact@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
         with:
-          name: wheels-macos
-          path: wheelhouse/*
-          retention-days: 1
+          python-version: ${{ env.PYTHON_VERSIONS }}
+      - name: Build wheels
+        uses: PyO3/maturin-action@v1
+        with:
+          target: ${{ matrix.platform.target }}
+          args: --release --out dist --find-interpreter
+          sccache: ${{ !startsWith(github.ref, 'refs/tags/') }}
+      - uses: actions/upload-artifact@v6
+        with:
+          name: wheels-macos-${{ matrix.platform.target }}
+          path: dist
+
+  sdist:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build sdist
+        uses: PyO3/maturin-action@v1
+        with:
+          command: sdist
+          args: --out dist
+      - uses: actions/upload-artifact@v6
+        with:
+          name: sdist
+          path: dist
 
   # ============================================================
-  # COMBINE WHEELS — merge Linux, Windows, and macOS outputs
+  # TEST — install the built wheels into a clean environment on
+  # every platform and Python version, and run the test suite
+  # ============================================================
+  test:
+    needs: [linux, windows, macos]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - ubuntu-24.04-arm
+          - windows-latest
+          - macos-15-intel
+          - macos-latest
+        python: ["3.9", "3.10", "3.11", "3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: wheels-*
+          path: dist
+          merge-multiple: true
+      - uses: astral-sh/setup-uv@v7
+      - name: Install wheel and run tests
+        shell: bash
+        run: |
+          set -e
+          uv venv --python ${{ matrix.python }} .test-venv
+          if [ -d .test-venv/Scripts ]; then
+            source .test-venv/Scripts/activate
+          else
+            source .test-venv/bin/activate
+          fi
+          # Install the freshly built wheel first so PyPI's mannrs is never picked up
+          uv pip install mannrs --no-index --no-deps --find-links dist --reinstall
+          uv pip install mannrs pytest
+          # Run from a directory without the source package so the installed wheel is imported
+          cp -r tests "$RUNNER_TEMP/tests"
+          cd "$RUNNER_TEMP"
+          pytest tests -v
+
+  # ============================================================
+  # RUST — formatting, lints and the Rust test suite (which pins the
+  # numerical reference output), with and without the Python bindings
+  # ============================================================
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo clippy --all-targets --features extension-module -- -D warnings
+      - run: cargo test --release
+
+  # ============================================================
+  # EXAMPLES — run every script in examples/ against the built wheel
+  # ============================================================
+  examples:
+    needs: [linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+        with:
+          name: wheels-linux-x86_64
+          path: dist
+      - uses: astral-sh/setup-uv@v7
+      - name: Run the examples
+        run: |
+          set -e
+          uv venv --python 3.12 .examples-venv
+          source .examples-venv/bin/activate
+          # Install the freshly built wheel first so PyPI's mannrs is never picked up
+          uv pip install mannrs --no-index --no-deps --find-links dist --reinstall
+          uv pip install mannrs pytest matplotlib pillow
+          pytest tests/test_examples.py -v
+
+  # ============================================================
+  # COMBINE — gather every wheel and the sdist into one artifact
   # ============================================================
   combine-wheels:
+    needs: [test, sdist, rust, examples]
     runs-on: ubuntu-latest
-    needs: [linux, windows, macos]
-    
     steps:
-      - name: Download Linux wheels
-        uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
-          name: wheels-linux
-          path: combined-wheels/
-
-      - name: Download Windows wheels
-        uses: actions/download-artifact@v4
-        with:
-          name: wheels-windows
-          path: combined-wheels/
-
-      - name: Download macOS wheels
-        uses: actions/download-artifact@v4
-        with:
-          name: wheels-macos
-          path: combined-wheels/
-
-      - name: Upload combined wheels
-        uses: actions/upload-artifact@v4
+          path: combined-wheels
+          merge-multiple: true
+      - uses: actions/upload-artifact@v6
         with:
           name: wheels-combined
           path: combined-wheels/*
