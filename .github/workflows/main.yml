@@ -19,12 +19,12 @@ permissions:
 env:
   # Python versions the wheels are built for and tested on.
   PYTHON_VERSIONS: |
-    3.9
     3.10
     3.11
     3.12
     3.13
     3.14
+    3.15
 
 jobs:
   # ============================================================
@@ -163,7 +163,7 @@ jobs:
           - windows-latest
           - macos-15-intel
           - macos-latest
-        python: ["3.9", "3.10", "3.11", "3.12", "3.13", "3.14"]
+        python: ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
     steps:
       - uses: actions/checkout@v6
       - uses: actions/download-artifact@v7
@@ -224,7 +224,7 @@ jobs:
           source .examples-venv/bin/activate
           # Install the freshly built wheel first so PyPI's mannrs is never picked up
           uv pip install mannrs --no-index --no-deps --find-links dist --reinstall
-          uv pip install mannrs pytest matplotlib pillow
+          uv pip install mannrs pytest matplotlib pillow scipy
           pytest tests/test_examples.py -v
 
   # ============================================================

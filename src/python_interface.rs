@@ -455,11 +455,13 @@ impl RustConstrainedStencil {
 }
 
 #[pymodule]
-pub(crate) fn mannrs(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_class::<RustStencil>()?;
-    m.add_class::<RustConstrainedStencil>()?;
+pub(crate) mod mannrs {
+    use super::*;
 
-    #[pyfn(m)]
+    #[pymodule_export]
+    use super::{RustConstrainedStencil, RustStencil};
+
+    #[pyfunction]
     fn freq_components_f32<'py>(
         py: Python<'py>,
         Nx: usize,
@@ -474,7 +476,7 @@ pub(crate) fn mannrs(m: &Bound<'_, PyModule>) -> PyResult<()> {
         (f_x.to_pyarray(py), f_y.to_pyarray(py), f_z.to_pyarray(py))
     }
 
-    #[pyfn(m)]
+    #[pyfunction]
     fn isotropic_f32<'py>(
         py: Python<'py>,
         K: PyReadonlyArray1<'py, f32>,
@@ -486,7 +488,7 @@ pub(crate) fn mannrs(m: &Bound<'_, PyModule>) -> PyResult<()> {
             .to_pyarray(py)
     }
 
-    #[pyfn(m)]
+    #[pyfunction]
     fn isotropic_sqrt_f32<'py>(
         py: Python<'py>,
         K: PyReadonlyArray1<'py, f32>,
@@ -497,7 +499,8 @@ pub(crate) fn mannrs(m: &Bound<'_, PyModule>) -> PyResult<()> {
             .decomp(K.as_slice().unwrap())
             .to_pyarray(py)
     }
-    #[pyfn(m)]
+
+    #[pyfunction]
     fn sheared_f32<'py>(
         py: Python<'py>,
         K: PyReadonlyArray1<'py, f32>,
@@ -510,7 +513,7 @@ pub(crate) fn mannrs(m: &Bound<'_, PyModule>) -> PyResult<()> {
             .to_pyarray(py)
     }
 
-    #[pyfn(m)]
+    #[pyfunction]
     fn sheared_sqrt_f32<'py>(
         py: Python<'py>,
         K: PyReadonlyArray1<'py, f32>,
@@ -522,7 +525,8 @@ pub(crate) fn mannrs(m: &Bound<'_, PyModule>) -> PyResult<()> {
             .decomp(K.as_slice().unwrap())
             .to_pyarray(py)
     }
-    #[pyfn(m)]
+
+    #[pyfunction]
     #[allow(clippy::too_many_arguments)]
     fn sheared_sinc_f32<'py>(
         py: Python<'py>,
@@ -539,7 +543,8 @@ pub(crate) fn mannrs(m: &Bound<'_, PyModule>) -> PyResult<()> {
             .tensor(K.as_slice().unwrap())
             .to_pyarray(py)
     }
-    #[pyfn(m)]
+
+    #[pyfunction]
     #[allow(clippy::too_many_arguments)]
     fn sheared_sinc_info_f32<'py>(
         py: Python<'py>,
@@ -558,7 +563,7 @@ pub(crate) fn mannrs(m: &Bound<'_, PyModule>) -> PyResult<()> {
         (out.to_pyarray(py), neval)
     }
 
-    #[pyfn(m)]
+    #[pyfunction]
     #[allow(clippy::too_many_arguments)]
     fn sheared_sinc_sqrt_f32<'py>(
         py: Python<'py>,
@@ -576,7 +581,7 @@ pub(crate) fn mannrs(m: &Bound<'_, PyModule>) -> PyResult<()> {
             .to_pyarray(py)
     }
 
-    #[pyfn(m)]
+    #[pyfunction]
     fn distance_matrix<'py>(
         py: Python<'py>,
         x: PyReadonlyArray1<'py, f32>,
@@ -584,7 +589,7 @@ pub(crate) fn mannrs(m: &Bound<'_, PyModule>) -> PyResult<()> {
         numerics::distance_matrix(&x.as_array().to_owned()).to_pyarray(py)
     }
 
-    #[pyfn(m)]
+    #[pyfunction]
     fn mann_spectra<'py>(
         py: Python<'py>,
         kx: PyReadonlyArray1<'py, f32>,
@@ -601,5 +606,4 @@ pub(crate) fn mannrs(m: &Bound<'_, PyModule>) -> PyResult<()> {
             uw.to_pyarray(py),
         )
     }
-    Ok(())
 }
