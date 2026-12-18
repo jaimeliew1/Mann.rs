@@ -32,6 +32,7 @@ build-backend = "maturin"
 
 [dependency-groups]
 dev = [
+    "altair>=5.0",
     "griffe-pydantic>=1.1.7",
     "griffe-typingdoc>=0.2.9",
     "ipython>=7.34.0",
@@ -40,5 +41,6 @@ dev = [
     "mkdocstrings[python]>=0.22.0",
     "pymdown-extensions>=10.16.1",
     "pytest>=7.4.4",
+    "vl-convert-python>=1.7",
     "zensical>=0.0.2",
 ]
