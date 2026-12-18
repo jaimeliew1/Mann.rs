@@ -93,8 +93,7 @@ pub struct ConstraintOptions {
 /// The correction is the superposition of the retained spectral correlation
 /// kernels `C^f(k)` shifted to the constraint positions `x_c,i`:
 /// `u^f(k) = u_cont^f(k) + sum_i exp(-2 pi i k.x_c,i) C^f(k) n_i s_i`, with the
-/// scalar weights `s_i` solving `A s = d - n^T u_cont(x_c)`. See
-/// `plans/spectral-constraints/07-los-constraint-mathematics.md`.
+/// scalar weights `s_i` solving `A s = d - n^T u_cont(x_c)`.
 ///
 /// `A` is exact for constraints on grid nodes. For the others its entries are
 /// interpolated from a lag table, which is cheap but approximate, so each
