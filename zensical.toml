@@ -1,0 +1,115 @@
+[project]
+site_name = "Mann.rs"
+site_description = "A constrained Mann turbulence generator for Python written in Rust"
+site_author = "Jaime Liew"
+site_url = "https://jaimeliew1.github.io/Mann.rs/"
+repo_url = "https://github.com/jaimeliew1/Mann.rs"
+repo_name = "jaimeliew1/Mann.rs"
+
+nav = [
+  { "Home" = "index.md" },
+  { "Installation" = "installation.md" },
+  { "Usage" = [
+    { "Basic usage" = "usage/basic_usage.md" },
+    { "Stencils and constraints" = "usage/stencil.md" },
+    { "Examples" = "usage/examples.md" },
+    { "Gallery" = "usage/gallery.md" },
+    { "Mann spectra" = "usage/spectra.md" },
+    { "Command line and input files" = "usage/command_line.md" },
+  ] },
+  { "API Reference" = [
+    { "Input file schema" = "api/schema.md" },
+    { "Python API" = "api/python.md" },
+  ] },
+  { "About" = [
+    { "About" = "about/about.md" },
+  ] },
+]
+
+# `scripts/build_docs_figures.py` generates the Vega bundle and the chart
+# specs that vega-charts.js renders. Run it before `zensical build`/`serve`.
+extra_css = ["stylesheets/charts.css"]
+extra_javascript = [
+  "javascripts/mathjax.js",
+  "https://unpkg.com/mathjax@3/es5/tex-mml-chtml.js",
+  "javascripts/vendor/vega-bundle.js",
+  "javascripts/vega-charts.js",
+]
+
+[project.theme]
+language = "en"
+features = [
+  "navigation.tabs",
+  "navigation.sections",
+  "navigation.expand",
+  "navigation.top",
+  "search.highlight",
+  "search.share",
+  "content.code.copy",
+  "content.code.annotate",
+]
+
+[[project.theme.palette]]
+scheme = "default"
+primary = "orange"
+accent = "green"
+toggle.icon = "lucide/moon"
+toggle.name = "Switch to dark mode"
+
+[[project.theme.palette]]
+scheme = "slate"
+primary = "orange"
+accent = "green"
+toggle.icon = "lucide/sun"
+toggle.name = "Switch to light mode"
+
+[project.plugins.mkdocstrings.handlers.python.options]
+extensions = ["griffe_typingdoc", { griffe_pydantic = { schema = false } }]
+docstring_style = "numpy"
+show_source = false
+summary = true
+separate_signature = true
+show_root_heading = true
+show_root_toc_entry = true
+show_symbol_type_heading = true
+show_symbol_type_toc = true
+merge_init_into_class = false
+type_parameter_headings = true
+show_signature_annotations = true
+signature_crossrefs = true
+heading_level = 2
+
+[project.markdown_extensions.admonition]
+[project.markdown_extensions.attr_list]
+[project.markdown_extensions.md_in_html]
+[project.markdown_extensions.pymdownx.details]
+[project.markdown_extensions.pymdownx.inlinehilite]
+[project.markdown_extensions.toc]
+permalink = true
+
+[project.markdown_extensions.pymdownx.arithmatex]
+generic = true
+
+[project.markdown_extensions.pymdownx.highlight]
+anchor_linenums = true
+line_spans = "__span"
+pygments_lang_class = true
+
+[project.markdown_extensions.pymdownx.snippets]
+base_path = "."
+
+[project.markdown_extensions.pymdownx.superfences]
+custom_fences = [
+  { name = "mermaid", class = "mermaid", format = "pymdownx.superfences.fence_code_format" },
+]
+
+[project.markdown_extensions.pymdownx.tabbed]
+alternate_style = true
+
+[[project.extra.social]]
+icon = "fontawesome/brands/github"
+link = "https://github.com/jaimeliew1/Mann.rs"
+
+[[project.extra.social]]
+icon = "fontawesome/brands/python"
+link = "https://pypi.org/project/mannrs/"

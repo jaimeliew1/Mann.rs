@@ -1,0 +1,21 @@
+/* Hide antialiasing seams between adjacent heatmap cells. */
+.vega-chart svg rect {
+  shape-rendering: crispEdges;
+}
+
+/* Play/pause button under animated charts. */
+.vega-play {
+  margin: 0.2rem 0 1rem;
+  padding: 0.1rem 0.6rem;
+  font: inherit;
+  font-size: 0.75rem;
+  color: inherit;
+  cursor: pointer;
+  background: none;
+  border: 1px solid var(--md-default-fg-color--lighter);
+  border-radius: 0.3rem;
+}
+
+.vega-play:hover {
+  border-color: var(--md-accent-fg-color);
+}

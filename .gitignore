@@ -65,6 +65,10 @@ coverage.xml
 # Sphinx documentation
 docs/_build/
 
+# Built site and generated docs assets (scripts/build_docs_figures.py)
+/site/
+docs/javascripts/vendor/
+
 # PyCharm
 .idea/
 
@@ -74,4 +78,5 @@ docs/_build/
 # Pyenv
 .python-version
 # Output of the examples
-examples/output.npz
+examples/output*
+output/

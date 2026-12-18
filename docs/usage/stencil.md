@@ -2,7 +2,7 @@
 
 ## What is a Stencil?
 
-In the context of Mann turbulence generation, a **stencil** represents the pre-computed spectral structure that defines the statistical properties of the turbulence field. Think of it as a reusable template or blueprint that encodes
+In the context of Mann turbulence generation, a **stencil** represents the pre-computed spectral structure that defines the statistical properties of the turbulence field. Think of it as a reusable template or blueprint: it is built once from the Mann parameters (and constraints, if any), and then turned into turbulence boxes with `turbulence(ae, seed)`.
 
 The stencil contains all the computationally expensive setup work needed to generate turbulence with specific geometric and physical parameters. Once built, it can be reused to generate multiple turbulent realizations with different turbulence intensities and random seeds efficiently.
 
@@ -42,7 +42,7 @@ for seed in range(10):  # Generate 10 different turbulent boxes using different 
 
 ## Constrained Batch Generation
 
-For constrained turbulence, a single stencil built with specific constraints can be reused to produce various turbulent realizations.
+For constrained turbulence, a single stencil built with specific constraints can be reused to produce various turbulent realizations. Constraint values are velocity *fluctuations*: Mann.rs fields have zero mean, so subtract the mean wind from measurements first (a reading of 9.5 m/s in an 8 m/s mean wind is `u=1.5`). Constraints can be placed at any position inside the box. Runnable versions are in the [examples](examples.md).
 
 ```python
 from mannrs import Stencil, Constraint
@@ -60,9 +60,9 @@ mann_params = {
 
 # Define constraints
 constraints = [
-    Constraint.velocity(x=1000.0, y=0.0, z=100.0, u=8.5),
-    Constraint.velocity(x=2000.0, y=0.0, z=100.0, u=8.3),
-    Constraint.velocity(x=3000.0, y=0.0, z=100.0, u=8.1),
+    Constraint.velocity(x=1000.0, y=100.0, z=100.0, u=2.0),
+    Constraint.velocity(x=2000.0, y=100.0, z=100.0, u=-1.5),
+    Constraint.velocity(x=3000.0, y=100.0, z=100.0, u=1.0),
 ]
 
 # Build constrained stencil once (expensive operation)
@@ -79,15 +79,17 @@ for seed in range(5):
 
 ### Vector and LiDAR line-of-sight constraints
 
-At a grid location, you can constrain any combination of the three velocity
+At any point, you can constrain any combination of the three velocity
 components:
 
 ```python
-Constraint.velocity(x=1000.0, y=0.0, z=100.0, u=8.5, v=0.2, w=-0.1)
+Constraint.velocity(x=1000.0, y=100.0, z=100.0, u=2.0, v=0.2, w=-0.1)
 ```
 
 Omitted components are unconstrained. `Constraint(x=..., y=..., z=..., u=...)`
-also remains available for velocity constraints.
+also remains available for velocity constraints. See
+[`example_06_vector_constraints.py`](https://github.com/jaimeliew1/Mann.rs/blob/master/examples/example_06_vector_constraints.py)
+for a runnable example.
 
 An LOS observation fixes the projection `n . (u, v, w)` of the velocity on a
 unit direction `n`:
@@ -109,8 +111,8 @@ The same constraints can be specified in a TOML input file:
 ```toml
 [constraint_spec]
 constraints = [
-    { x = 1000, y = 0, z = 100, u = 8.5 },
-    { type = "velocity", x = 2000, y = 0, z = 100, u = 8.3, v = 0.2 },
+    { x = 1000, y = 100, z = 100, u = 2.0 },
+    { type = "velocity", x = 2000, y = 100, z = 100, u = -1.5, v = 0.2 },
     { type = "los", x = 1500, y = 0, z = 100, direction = [0.8, 0.6, 0.0], value = -1.2 },
 ]
 ```
@@ -136,14 +138,28 @@ horizontal. It can be passed to `Constraint.los`, used to place a gate at
 `lidar + range * direction`, and used to subtract `direction . U_mean`.
 
 An executable CSV-based example with sample data is available in
-[`examples/example_06_lidar_los_constraints.py`](../../examples/example_06_lidar_los_constraints.py)
-and [`examples/lidar_los_sample.csv`](../../examples/lidar_los_sample.csv). It
+[`examples/example_07_lidar_los.py`](https://github.com/jaimeliew1/Mann.rs/blob/master/examples/example_07_lidar_los.py)
+and [`examples/lidar_los_sample.csv`](https://github.com/jaimeliew1/Mann.rs/blob/master/examples/lidar_los_sample.csv). It
 builds the constraints with `Constraint.los`, generates a box and reports the fit
-of gates between grid nodes using `StencilInstance.constraint_errors`, which
-evaluates the Fourier observation on the extended field. Sampling the returned
-box with trilinear interpolation would not be a valid check for such gates.
+of the range gates using `StencilInstance.constraint_errors`. Check fits with
+`constraint_errors` rather than by sampling the returned box with trilinear
+interpolation, which is not a valid check for constraints between grid nodes.
 
-### Constraint positions, exactness and cost
+### Accuracy and cost of constraints
+
+Constraints can be placed at any position inside the box, and the default
+settings are meant to work for typical measurement sets such as masts and
+lidar scans. You do not need to align constraints with the grid. Build the
+stencil, generate a box and check the fit:
+
+```python
+stencil = Stencil(**mann_params).constrain(constraints).build()
+errors = stencil.constraint_errors(ae, seed)   # value - field, per observation
+print(abs(errors).max())
+```
+
+The rest of this section explains how the constraints are enforced, for very
+large or dense constraint sets or when tuning the cost.
 
 A constraint fixes the value of the continuous Fourier series of the generated
 field at its position, not a trilinear interpolation of the returned grid. For
@@ -161,8 +177,8 @@ have no such restriction).
 
 Constraints on grid nodes are
 treated exactly and cheaply: they are applied with one FFT per realization, so
-tens of thousands of them are practical (see
-[`examples/example_07_many_constraints.py`](../../examples/example_07_many_constraints.py)).
+tens of thousands of them are practical (example 08 embeds an image as 4 096
+constraints on one plane).
 For constraints between grid nodes the constraint matrix is built by
 interpolating a table of the response versus separation, which is cheap but
 approximate. Each realization therefore refines the weights
@@ -205,4 +221,4 @@ The matrix `A` describes how the correction of one constraint changes what every
 
 The stencil stores the six unique velocity-component covariance responses (UU, UV, UW, VV, VW, WW) on the retained part of the spectrum. During generation, each constraint contributes its direction times its weight, phase-shifted to its position. The sum is multiplied by the responses, which corrects U, V and W together, and transformed back with an inverse FFT. The responses are the covariance of the generated fields, which have no mean (k = 0) mode, so the correction does not change the mean over the extended box either. Without compression and with constraints on grid nodes, the result has the statistics of an unconstrained field conditioned on the constraints.
 
-Spectral compression reduces storage and the cost of the correction, at the price of removing the smallest scales from the correction (the constraints still hold). The target applies to the window shared by the six kernels (the union of their supports). Support sizes are discrete, so the fraction discarded is at least the target and slightly above it. `StencilInstance.spectral_compression` reports it. A target that is too high for the number of constraints leaves too few retained modes and raises a singular-system `ValueError` (4 096 constraints on one 64x64 plane need a target of 0.6 or less in [`examples/example_05_monalisa.py`](../../examples/example_05_monalisa.py)); lower it in that case.
+Spectral compression reduces storage and the cost of the correction, at the price of removing the smallest scales from the correction (the constraints still hold). The target applies to the window shared by the six kernels (the union of their supports). Support sizes are discrete, so the fraction discarded is at least the target and slightly above it. `StencilInstance.spectral_compression` reports it. A target that is too high for the number of constraints leaves too few retained modes and raises a singular-system `ValueError` (4 096 constraints on one 64x64 plane need a target of 0.6 or less); lower it in that case.
