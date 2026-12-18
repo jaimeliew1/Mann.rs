@@ -48,7 +48,6 @@ class Stencil(BaseModel, extra="allow"):
         self,
         constraints: list[Constraint],
         spectral_compression_target: float = 0.5,
-        corr_thres: float = 0.0,
         refinement_iterations: int = 5,
     ) -> Stencil:
         """
@@ -56,8 +55,9 @@ class Stencil(BaseModel, extra="allow"):
         Returns a new `Stencil` that includes the constraints; call `build()` on it.
 
         Constraint values are velocity fluctuations (zero mean), at any position
-        inside the box. With the default `corr_thres=0.0` the constraints are met
-        exactly. Singular constraint sets (duplicates, linearly dependent or too many
+        inside the box. Constraints on grid nodes are met exactly; off-grid
+        constraints are refined `refinement_iterations` times per realization.
+        Singular constraint sets (duplicates, linearly dependent or too many
         for the retained spectrum) raise a ValueError when the stencil is built.
         Check the fit of a generated box with `StencilInstance.constraint_errors`.
         """
@@ -66,7 +66,6 @@ class Stencil(BaseModel, extra="allow"):
             constraint_spec=ConstraintSpec(
                 constraints=constraints,
                 spectral_compression_target=spectral_compression_target,
-                corr_thres=corr_thres,
                 refinement_iterations=refinement_iterations,
             ),
         )
@@ -117,12 +116,10 @@ class Stencil(BaseModel, extra="allow"):
                 self.stencil_spec.aperiodic_z,
                 _constraints,
                 parallel,
-                corr_thres=self.constraint_spec.corr_thres,
                 spectral_compression_target=self.constraint_spec.spectral_compression_target,
                 refinement_iterations=self.constraint_spec.refinement_iterations,
                 sinc_thres=self.stencil_spec.sinc_thres,
             )
-            benchmark["sparsity"] = stencil.sparsity()
             benchmark["spectral_compression"] = stencil.spectral_compression()
         else:
             stencil = RustStencil(
@@ -166,7 +163,6 @@ class StencilInstance:
         self.stencil: Union[RustStencil, RustConstrainedStencil] = stencil
         self.params: Stencil = params
         self.benchmark: dict = benchmark
-        self.sparsity: Union[float, None] = benchmark.get("sparsity")
         self.spectral_compression: Union[float, None] = benchmark.get(
             "spectral_compression"
         )
@@ -266,10 +262,6 @@ class ConstraintSpec(BaseModel, extra="allow"):
     exceeds it by a few slices at most (see `StencilInstance.spectral_compression`).
     Too high a target leaves too few modes for many constraints and raises a
     singular-system error."""
-    corr_thres: float = Field(0.0, ge=0)
-    """Constraint matrix entries with an absolute value at or below this threshold
-    are dropped to solve a sparse, inexact system. The default of 0 solves the exact
-    dense system, which is usually faster for correlated turbulence."""
     refinement_iterations: NonNegativeInt = 5
     """Refinement passes per turbulence box for constraints that are not on grid nodes.
     The constraint matrix of such constraints is interpolated, which is cheap but
@@ -278,6 +270,14 @@ class ConstraintSpec(BaseModel, extra="allow"):
     interpolation. Constraints on grid nodes are exact and ignore this setting. Dense
     sets of constraints between grid nodes (spacing below the length scale) converge
     slowly or not at all; check `StencilInstance.constraint_errors`."""
+
+    @model_validator(mode="after")
+    def validate_spec(self) -> ConstraintSpec:
+        if self.model_extra and "corr_thres" in self.model_extra:
+            raise ValueError(
+                "corr_thres has been removed; the exact dense Cholesky solver is always used"
+            )
+        return self
 
 
 class Constraint(BaseModel, extra="forbid"):

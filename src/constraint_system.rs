@@ -7,8 +7,6 @@
 use faer::dyn_stack::{MemBuffer, MemStack};
 use faer::linalg::cholesky::llt::factor::{cholesky_in_place, cholesky_in_place_scratch, LltError};
 use faer::linalg::cholesky::llt::solve::solve_in_place_with_conj;
-use faer::sparse::linalg::lu::{factorize_symbolic_lu, LuRef, NumericLu, SymbolicLu};
-use faer::sparse::{SparseColMat, Triplet};
 use faer::{Conj, MatMut, MatRef};
 use ndarray::prelude::*;
 use num::complex::{Complex32, Complex64};
@@ -314,139 +312,68 @@ impl<'a> PairEvaluator<'a> {
 /// Relative size below which a Cholesky pivot (squared) counts as zero.
 const SINGULAR_PIVOT: f64 = 1e-12;
 
-/// Factorization of `A`: dense Cholesky for the exact system, sparse LU when
-/// small entries were dropped.
-pub(crate) enum Factorization {
-    Dense {
-        factor: Vec<f64>,
-        n: usize,
-    },
-    // Boxed: the sparse factors are much larger than the dense variant.
-    Sparse {
-        symbolic: Box<SymbolicLu<usize>>,
-        numeric: Box<NumericLu<usize, f64>>,
-    },
+/// Dense Cholesky factorization of the symmetric positive-definite constraint
+/// covariance matrix `A`.
+pub(crate) struct Factorization {
+    factor: Vec<f64>,
+    n: usize,
 }
 
 impl Factorization {
-    /// Assembles and factorizes `A`. Entries with `|A_ij| <= threshold` are
-    /// dropped (the diagonal is kept); a zero threshold keeps the exact dense
-    /// matrix. Returns the fraction of dropped entries.
-    pub(crate) fn new(
-        evaluator: &PairEvaluator,
-        threshold: f32,
-        execution: Execution,
-    ) -> Result<(Self, f64), String> {
+    /// Assembles and factorizes `A` with dense Cholesky.
+    pub(crate) fn new(evaluator: &PairEvaluator, execution: Execution) -> Result<Self, String> {
         let n = evaluator.observations.len();
-        if threshold <= 0.0 {
-            let mut factor = vec![0.0; n * n];
-            // The upper triangle of the row-major matrix is the lower
-            // triangle of the same symmetric matrix in column-major order.
-            let fill = |(i, row): (usize, &mut [f64])| evaluator.fill_row(i, &mut row[i..]);
-            match execution {
-                Execution::Serial => factor.chunks_mut(n).enumerate().for_each(fill),
-                Execution::Parallel => factor.par_chunks_mut(n).enumerate().for_each(fill),
-            }
-
-            let diagonal: Vec<f64> = (0..n).map(|i| factor[i * n + i]).collect();
-            let par = execution.faer();
-            let mut buffer =
-                MemBuffer::new(cholesky_in_place_scratch::<f64>(n, par, Default::default()));
-            let result = cholesky_in_place(
-                MatMut::from_column_major_slice_mut(&mut factor, n, n),
-                Default::default(),
-                par,
-                MemStack::new(&mut buffer),
-                Default::default(),
-            );
-            // Exactly dependent constraints leave rounding noise as the pivot,
-            // which may be positive, so also reject pivots that are negligible
-            // against their diagonal entry.
-            let singular = match result {
-                Err(LltError::NonPositivePivot { index }) => Some(index),
-                Ok(_) => (0..n).find(|&i| {
-                    let pivot = factor[i * n + i];
-                    // Also true for a NaN pivot.
-                    (pivot * pivot).partial_cmp(&(SINGULAR_PIVOT * diagonal[i]))
-                        != Some(std::cmp::Ordering::Greater)
-                }),
-            };
-            if let Some(index) = singular {
-                return Err(format!(
-                    "the constraint covariance matrix is singular (pivot {index}): constraints are \
-                     duplicated or linearly dependent, or too few spectral modes are retained \
-                     (try a lower spectral_compression_target)"
-                ));
-            }
-            return Ok((Factorization::Dense { factor, n }, 0.0));
+        let mut factor = vec![0.0; n * n];
+        // The upper triangle of the row-major matrix is the lower
+        // triangle of the same symmetric matrix in column-major order.
+        let fill = |(i, row): (usize, &mut [f64])| evaluator.fill_row(i, &mut row[i..]);
+        match execution {
+            Execution::Serial => factor.chunks_mut(n).enumerate().for_each(fill),
+            Execution::Parallel => factor.par_chunks_mut(n).enumerate().for_each(fill),
         }
 
-        let row_triplets = |i| {
-            let mut row = vec![0.0; n - i];
-            evaluator.fill_row(i, &mut row);
-            let mut kept = Vec::new();
-            for (offset, value) in row.into_iter().enumerate() {
-                let j = i + offset;
-                if j == i || value.abs() > threshold as f64 {
-                    kept.push(Triplet::new(i, j, value));
-                    if j != i {
-                        kept.push(Triplet::new(j, i, value));
-                    }
-                }
-            }
-            kept
-        };
-        let triplets: Vec<Triplet<usize, usize, f64>> = match execution {
-            Execution::Serial => (0..n).flat_map(row_triplets).collect(),
-            Execution::Parallel => (0..n).into_par_iter().flat_map_iter(row_triplets).collect(),
-        };
-        let sparsity = 1.0 - triplets.len() as f64 / (n as f64).powi(2);
-        let matrix = SparseColMat::<usize, f64>::try_new_from_triplets(n, n, &triplets)
-            .map_err(|_| "could not assemble the sparse constraint matrix".to_string())?;
-        let symbolic = factorize_symbolic_lu(matrix.as_ref().symbolic(), Default::default())
-            .map_err(|e| format!("could not analyze the sparse constraint matrix: {e}"))?;
-        let mut numeric = NumericLu::new();
+        let diagonal: Vec<f64> = (0..n).map(|i| factor[i * n + i]).collect();
         let par = execution.faer();
         let mut buffer =
-            MemBuffer::new(symbolic.factorize_numeric_lu_scratch::<f64>(par, Default::default()));
-        symbolic.factorize_numeric_lu(&mut numeric, matrix.as_ref(), par, MemStack::new(&mut buffer), Default::default())
-            .map_err(|e| format!("could not factorize the thresholded constraint covariance matrix (try lowering corr_thres): {e}"))?;
-        Ok((
-            Factorization::Sparse {
-                symbolic: Box::new(symbolic),
-                numeric: Box::new(numeric),
-            },
-            sparsity,
-        ))
+            MemBuffer::new(cholesky_in_place_scratch::<f64>(n, par, Default::default()));
+        let result = cholesky_in_place(
+            MatMut::from_column_major_slice_mut(&mut factor, n, n),
+            Default::default(),
+            par,
+            MemStack::new(&mut buffer),
+            Default::default(),
+        );
+        // Exactly dependent constraints leave rounding noise as the pivot,
+        // which may be positive, so also reject pivots that are negligible
+        // against their diagonal entry.
+        let singular = match result {
+            Err(LltError::NonPositivePivot { index }) => Some(index),
+            Ok(_) => (0..n).find(|&i| {
+                let pivot = factor[i * n + i];
+                // Also true for a NaN pivot.
+                (pivot * pivot).partial_cmp(&(SINGULAR_PIVOT * diagonal[i]))
+                    != Some(std::cmp::Ordering::Greater)
+            }),
+        };
+        if let Some(index) = singular {
+            return Err(format!(
+                "the constraint covariance matrix is singular (pivot {index}): constraints are \
+                 duplicated or linearly dependent, or too few spectral modes are retained \
+                 (try a lower spectral_compression_target)"
+            ));
+        }
+        Ok(Factorization { factor, n })
     }
 
     pub(crate) fn solve(&self, rhs: &[f64], execution: Execution) -> Vec<f64> {
-        match self {
-            Factorization::Dense { factor, n } => {
-                let mut solution = rhs.to_vec();
-                solve_in_place_with_conj(
-                    MatRef::from_column_major_slice(factor, *n, *n),
-                    Conj::No,
-                    MatMut::from_column_major_slice_mut(&mut solution, *n, 1),
-                    execution.faer(),
-                    MemStack::new(&mut []),
-                );
-                solution
-            }
-            Factorization::Sparse { symbolic, numeric } => {
-                let mut solution = rhs.to_vec();
-                let par = execution.faer();
-                let mut buffer = MemBuffer::new(symbolic.solve_in_place_scratch::<f64>(1, par));
-                // Numeric factors were produced from this symbolic factorization.
-                let lu = unsafe { LuRef::new_unchecked(symbolic, numeric) };
-                lu.solve_in_place_with_conj(
-                    Conj::No,
-                    MatMut::from_column_major_slice_mut(&mut solution, rhs.len(), 1),
-                    par,
-                    MemStack::new(&mut buffer),
-                );
-                solution
-            }
-        }
+        let mut solution = rhs.to_vec();
+        solve_in_place_with_conj(
+            MatRef::from_column_major_slice(&self.factor, self.n, self.n),
+            Conj::No,
+            MatMut::from_column_major_slice_mut(&mut solution, self.n, 1),
+            execution.faer(),
+            MemStack::new(&mut []),
+        );
+        solution
     }
 }

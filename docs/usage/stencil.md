@@ -129,8 +129,8 @@ first (`value = V_los - n . U_mean`). A LOS constraint fixes only the beam
 projection, not `u`, `v` and `w` individually, so beams that are not aligned
 with the mean wind add more information. Noisy LiDAR measurements should be
 quality-filtered and averaged before using them as hard constraints. Non-finite
-values, a zero direction, a `corr_thres` below zero and a compression target
-outside `[0, 1)` raise a `ValueError`.
+values, a zero direction and a compression target outside `[0, 1)` raise a
+`ValueError`.
 
 `Constraint.los_direction(azimuth_deg, elevation_deg)` returns the unit beam
 vector, with azimuth measured from +x toward +y and elevation above the
@@ -199,12 +199,9 @@ a set of constraints. Constraints that are dense relative to `L` and not on grid
 nodes do not converge; moving them onto grid nodes makes them exact and fast.
 
 The matrix is stored densely (about 8 bytes per entry: 40 000 constraints take
-about 7 GB) and factorized once, and singular systems (duplicate or linearly
-dependent constraints, or too few retained spectral modes) raise a
-`ValueError`. A positive `corr_thres` drops small matrix entries and solves
-the sparse system instead. This is usually *not* cheaper, because turbulence is
-correlated over long distances and the factorization fills in, and it leaves a
-residual.
+about 7 GB) and factorized once with Cholesky, and singular systems (duplicate
+or linearly dependent constraints, or too few retained spectral modes) raise a
+`ValueError`.
 
 # Technical Description of the Stencil
 ## Unconstrained Stencil
@@ -215,7 +212,7 @@ The constrained stencil includes additional precomputed data structures to effic
 
 1. **Factorized Constraint Matrix**
 
-The matrix `A` describes how the correction of one constraint changes what every other constraint observes. It is built from the same compressed spectral kernels that are used to correct the field, so the constraints hold for any compression level (exactly for constraints on grid nodes, and up to the interpolation and refinement described above for the others). Its Cholesky factorization (LU when sparsified) is computed once and gives the constraint weights of every realization with a cheap solve.
+The matrix `A` describes how the correction of one constraint changes what every other constraint observes. It is built from the same compressed spectral kernels that are used to correct the field, so the constraints hold for any compression level (exactly for constraints on grid nodes, and up to the interpolation and refinement described above for the others). Its Cholesky factorization is computed once and gives the constraint weights of every realization with a cheap solve.
 
 2. **Compressed Spectral Covariance Responses**
 

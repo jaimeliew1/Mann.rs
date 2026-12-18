@@ -75,7 +75,6 @@ def CLI(
     stencil = sim.build(parallel=parallel)
 
     if sim.constrained:
-        print(f"Correlation matrix sparsity: {100*stencil.sparsity:.4f} %")
         print(f"Spectral compression: {100*stencil.spectral_compression:.4f} %")
     print(f"Stencil generated in {stencil.stencil_time:.4f} seconds.\n")
 
@@ -95,7 +94,6 @@ def CLI(
     if benchmark:
         Benchmark(
             stencil_time=stencil.stencil_time,
-            sparsity=stencil.sparsity,
             spectral_compression=stencil.spectral_compression,
             turb_times=turb_times,
         ).to_toml(benchmark)
@@ -103,7 +101,6 @@ def CLI(
 
 class Benchmark(BaseModel):
     stencil_time: float
-    sparsity: Union[float, None] = None
     spectral_compression: Union[float, None] = None
     turb_times: list[float]
 

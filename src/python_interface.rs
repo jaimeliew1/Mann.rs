@@ -150,7 +150,6 @@ impl RustStencil {
         &self,
         _py: Python<'py>,
         constraints: PyReadonlyArray2<'py, f32>,
-        corr_thres: f32,
         spectral_compression_target: f64,
         refinement_iterations: usize,
     ) -> PyResult<RustConstrainedStencil> {
@@ -159,7 +158,6 @@ impl RustStencil {
             self.stencil.clone(),
             constraints,
             ConstraintOptions {
-                correlation_threshold: corr_thres,
                 spectral_compression_target,
                 refinement_iterations,
             },
@@ -247,7 +245,6 @@ impl RustConstrainedStencil {
         aperiodic_z: bool,
         constraints: PyReadonlyArray2<'py, f32>,
         parallel: bool,
-        corr_thres: f32,
         spectral_compression_target: f64,
         refinement_iterations: usize,
         sinc_thres: f32,
@@ -273,7 +270,6 @@ impl RustConstrainedStencil {
                     stencil,
                     constraints,
                     ConstraintOptions {
-                        correlation_threshold: corr_thres,
                         spectral_compression_target,
                         refinement_iterations,
                     },
@@ -305,10 +301,6 @@ impl RustConstrainedStencil {
     fn get_axes<'py>(&self, py: Python<'py>) -> Axes<'py> {
         let (x, y, z) = self.stencil.stencil.config().axes();
         (x.to_pyarray(py), y.to_pyarray(py), z.to_pyarray(py))
-    }
-
-    fn sparsity(&self) -> f64 {
-        self.stencil.sparsity
     }
 
     fn spectral_compression(&self) -> f64 {

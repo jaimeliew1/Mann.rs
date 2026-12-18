@@ -78,10 +78,6 @@ impl Constraint {
 /// How the constraint system is solved and applied.
 #[derive(Clone, Debug)]
 pub struct ConstraintOptions {
-    /// `0` solves the dense system. A positive value drops matrix entries
-    /// `|A_ij| <= correlation_threshold` for a sparse solve, which is rarely
-    /// cheaper for correlated turbulence and leaves a residual.
-    pub correlation_threshold: f32,
     /// Fraction of the spectral support to discard, in `[0, 1)`.
     pub spectral_compression_target: f64,
     /// Refinement passes per realization for constraints off the grid nodes.
@@ -112,8 +108,6 @@ pub struct ConstrainedStencil {
     fft: Vec<usize>,
     /// Refinement passes per realization for constraints off the grid nodes.
     pub refinement_iterations: usize,
-    /// Fraction of dropped entries of the constraint matrix.
-    pub sparsity: f64,
     /// Fraction of the spectral support that was discarded.
     pub spectral_compression: f64,
 }
@@ -140,15 +134,11 @@ impl ConstrainedStencil {
         execution: Execution,
     ) -> Result<Self, String> {
         let ConstraintOptions {
-            correlation_threshold,
             spectral_compression_target,
             refinement_iterations,
         } = options;
         if constraints.is_empty() {
             return Err("at least one wind constraint is required".to_string());
-        }
-        if !correlation_threshold.is_finite() || correlation_threshold < 0.0 {
-            return Err("corr_thres must be finite and non-negative".to_string());
         }
         if !(0.0..1.0).contains(&spectral_compression_target) {
             return Err("spectral_compression_target must be in [0, 1)".to_string());
@@ -175,9 +165,9 @@ impl ConstrainedStencil {
             Execution::Serial => observations.iter().zip(&is_direct).map(phase).collect(),
             Execution::Parallel => observations.par_iter().zip(&is_direct).map(phase).collect(),
         };
-        let (system, sparsity) = {
+        let system = {
             let evaluator = PairEvaluator::new(&spectrum, &observations);
-            Factorization::new(&evaluator, correlation_threshold, execution)?
+            Factorization::new(&evaluator, execution)?
         };
         let indices = |wanted: bool| -> Vec<usize> {
             (0..observations.len())
@@ -195,7 +185,6 @@ impl ConstrainedStencil {
             system,
             phases,
             refinement_iterations,
-            sparsity,
             spectral_compression,
         })
     }
@@ -520,12 +509,10 @@ mod tests {
     }
 
     fn options(
-        correlation_threshold: f32,
         spectral_compression_target: f64,
         refinement_iterations: usize,
     ) -> ConstraintOptions {
         ConstraintOptions {
-            correlation_threshold,
             spectral_compression_target,
             refinement_iterations,
         }
@@ -535,18 +522,13 @@ mod tests {
     fn constrain(
         stencil: Stencil,
         constraints: Vec<Constraint>,
-        correlation_threshold: f32,
         spectral_compression_target: f64,
         refinement_iterations: usize,
     ) -> Result<ConstrainedStencil, String> {
         ConstrainedStencil::try_new(
             stencil,
             constraints,
-            options(
-                correlation_threshold,
-                spectral_compression_target,
-                refinement_iterations,
-            ),
+            options(spectral_compression_target, refinement_iterations),
             Execution::Parallel,
         )
     }
@@ -647,7 +629,6 @@ mod tests {
             stencil(false),
             vec![constraint([8.0, 0.0, 0.0], [1.0, 0.0, 0.0], 0.0)],
             0.0,
-            0.0,
             0,
         )
         .err()
@@ -665,7 +646,6 @@ mod tests {
                     stencil(aperiodic),
                     vec![constraint([x, 0.0, 0.0], [1.0, 0.0, 0.0], 1.0)],
                     0.0,
-                    0.0,
                     0,
                 )
             };
@@ -682,39 +662,33 @@ mod tests {
 
     #[test]
     fn constrained_serial_and_parallel_build_and_generation_agree() {
-        for threshold in [0.0, 0.2] {
-            for use_fft in [false, true] {
-                let build = |execution| {
-                    ConstrainedStencil::build(
-                        stencil(false),
-                        mixed_constraints(),
-                        options(threshold, 0.0, 3),
-                        Some(use_fft),
-                        execution,
-                    )
-                    .unwrap()
-                };
-                let serial = build(Execution::Serial);
-                let parallel = build(Execution::Parallel);
-                if threshold > 0.0 {
-                    assert!(serial.sparsity > 0.0);
+        for use_fft in [false, true] {
+            let build = |execution| {
+                ConstrainedStencil::build(
+                    stencil(false),
+                    mixed_constraints(),
+                    options(0.0, 3),
+                    Some(use_fft),
+                    execution,
+                )
+                .unwrap()
+            };
+            let serial = build(Execution::Serial);
+            let parallel = build(Execution::Parallel);
+            let (serial_fields, serial_errors) = serial.generate(0.5, 3, Execution::Serial, true);
+            let (parallel_fields, parallel_errors) =
+                parallel.generate(0.5, 3, Execution::Parallel, true);
+            for (a, b) in [
+                (&serial_fields.0, &parallel_fields.0),
+                (&serial_fields.1, &parallel_fields.1),
+                (&serial_fields.2, &parallel_fields.2),
+            ] {
+                for (&x, &y) in a.iter().zip(b) {
+                    assert!((x - y).abs() < 1e-4, "{} vs {}", x, y);
                 }
-                let (serial_fields, serial_errors) =
-                    serial.generate(0.5, 3, Execution::Serial, true);
-                let (parallel_fields, parallel_errors) =
-                    parallel.generate(0.5, 3, Execution::Parallel, true);
-                for (a, b) in [
-                    (&serial_fields.0, &parallel_fields.0),
-                    (&serial_fields.1, &parallel_fields.1),
-                    (&serial_fields.2, &parallel_fields.2),
-                ] {
-                    for (&x, &y) in a.iter().zip(b) {
-                        assert!((x - y).abs() < 1e-4, "{} vs {}", x, y);
-                    }
-                }
-                for (a, b) in serial_errors.unwrap().iter().zip(parallel_errors.unwrap()) {
-                    assert!((a - b).abs() < 1e-4, "{} vs {}", a, b);
-                }
+            }
+            for (a, b) in serial_errors.unwrap().iter().zip(parallel_errors.unwrap()) {
+                assert!((a - b).abs() < 1e-4, "{} vs {}", a, b);
             }
         }
     }
@@ -727,7 +701,7 @@ mod tests {
             let cs = ConstrainedStencil::build(
                 stencil(aperiodic),
                 mixed_constraints(),
-                options(0.0, target, 0),
+                options(target, 0),
                 None,
                 Execution::Serial,
             )
@@ -769,7 +743,7 @@ mod tests {
             let cs = ConstrainedStencil::build(
                 stencil(true),
                 mixed_constraints(),
-                options(0.0, 0.4, 0),
+                options(0.4, 0),
                 Some(use_fft),
                 Execution::Serial,
             )
@@ -795,14 +769,8 @@ mod tests {
     fn refinement_recovers_exact_constraints_off_grid() {
         for (aperiodic, target) in [(false, 0.0), (true, 0.0), (true, 0.5)] {
             let worst = |iterations| {
-                let cs = constrain(
-                    stencil(aperiodic),
-                    mixed_constraints(),
-                    0.0,
-                    target,
-                    iterations,
-                )
-                .unwrap();
+                let cs =
+                    constrain(stencil(aperiodic), mixed_constraints(), target, iterations).unwrap();
                 [(0.2, 1), (1.0, 7)]
                     .iter()
                     .fold(0.0, |m: f64, &(ae, seed)| {
@@ -838,7 +806,7 @@ mod tests {
             ConstrainedStencil::build(
                 stencil(true),
                 constraints.clone(),
-                options(0.0, 0.3, 0),
+                options(0.3, 0),
                 Some(use_fft),
                 Execution::Serial,
             )
@@ -889,7 +857,7 @@ mod tests {
             .collect::<Vec<_>>();
 
         let field = |constraints| {
-            constrain(stencil(false), constraints, 0.0, 0.0, 0)
+            constrain(stencil(false), constraints, 0.0, 0)
                 .unwrap()
                 .generate_turbulence(0.5, 11, Execution::Serial)
         };
@@ -909,7 +877,7 @@ mod tests {
             ..unit.clone()
         };
         let field = |c| {
-            constrain(stencil(false), vec![c], 0.0, 0.0, 0)
+            constrain(stencil(false), vec![c], 0.0, 0)
                 .unwrap()
                 .generate_turbulence(0.5, 5, Execution::Serial)
                 .0
@@ -921,7 +889,7 @@ mod tests {
     #[test]
     fn duplicate_constraints_are_reported_as_singular() {
         let c = constraint([2.0, 2.0, 2.0], [1.0, 0.0, 0.0], 1.0);
-        let error = constrain(stencil(false), vec![c.clone(), c], 0.0, 0.0, 0)
+        let error = constrain(stencil(false), vec![c.clone(), c], 0.0, 0)
             .err()
             .unwrap();
         assert!(error.contains("singular"), "{}", error);
@@ -929,7 +897,7 @@ mod tests {
 
     #[test]
     fn zero_compression_retains_the_full_spectrum() {
-        let cs = constrain(stencil(true), mixed_constraints(), 0.0, 0.0, 0).unwrap();
+        let cs = constrain(stencil(true), mixed_constraints(), 0.0, 0).unwrap();
         assert_eq!(cs.spectrum.dim(), (15, 11, 7));
         assert_eq!(cs.spectral_compression, 0.0);
     }
@@ -938,7 +906,7 @@ mod tests {
     fn reported_compression_matches_the_stored_support() {
         let full = 31 * 23 * 13;
         for target in [0.0, 0.5, 0.8] {
-            let cs = constrain(smooth_stencil(true), mixed_constraints(), 0.0, target, 0).unwrap();
+            let cs = constrain(smooth_stencil(true), mixed_constraints(), target, 0).unwrap();
             let (nx, ny, nz) = cs.spectrum.dim();
             let stored = 1.0 - (nx * ny * nz) as f64 / full as f64;
             assert!(
@@ -967,7 +935,7 @@ mod tests {
         let constraints: Vec<Constraint> = (0..8)
             .map(|i| constraint([2.0 * i as f32, 2.0, 3.0], [1.0, 0.0, 0.0], 0.3 * i as f32))
             .collect();
-        let cs = constrain(smooth_stencil(false), constraints, 0.0, 0.6, 0).unwrap();
+        let cs = constrain(smooth_stencil(false), constraints, 0.6, 0).unwrap();
         assert!(
             cs.spectral_compression >= 0.6,
             "{}",
@@ -977,26 +945,5 @@ mod tests {
         for i in 0..8 {
             assert!((u[[2 * i, 2, 3]] - 0.3 * i as f32).abs() < 1e-4);
         }
-    }
-
-    #[test]
-    fn thresholded_system_is_sparse_and_inexact() {
-        let constraints: Vec<Constraint> = (0..8)
-            .map(|i| constraint([i as f32, 2.0, 3.0], [1.0, 0.0, 0.0], 0.3 * i as f32))
-            .collect();
-        let fit_error = |threshold| {
-            let cs = constrain(stencil(false), constraints.clone(), threshold, 0.0, 0).unwrap();
-            let (u, ..) = cs.generate_turbulence(0.5, 2, Execution::Serial);
-            let error = (0..8)
-                .map(|i| (u[[i, 2, 3]] - 0.3 * i as f32).abs())
-                .fold(0.0, f32::max);
-            (cs.sparsity, error)
-        };
-        let (exact_sparsity, exact_error) = fit_error(0.0);
-        let (sparsity, error) = fit_error(0.2);
-        assert_eq!(exact_sparsity, 0.0);
-        assert!(exact_error < 1e-4);
-        assert!(sparsity > 0.0);
-        assert!(error.is_finite() && error < 1.0, "{}", error);
     }
 }

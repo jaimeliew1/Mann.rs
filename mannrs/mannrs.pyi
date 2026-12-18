@@ -24,7 +24,6 @@ class RustStencil:
     def constrain(
         self,
         constraints: np.ndarray,
-        corr_thres: float,
         spectral_compression_target: float,
         refinement_iterations: int,
     ) -> RustConstrainedStencil: ...
@@ -69,7 +68,6 @@ class RustConstrainedStencil:
         aperiodic_z: bool,
         constraints: np.ndarray,
         parallel: bool,
-        corr_thres: float,
         spectral_compression_target: float,
         refinement_iterations: int,
         sinc_thres: float,
@@ -79,7 +77,6 @@ class RustConstrainedStencil:
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]: ...
     def constraint_errors(self, ae: float, seed: int, parallel: bool) -> np.ndarray: ...
     def get_axes(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]: ...
-    def sparsity(self) -> float: ...
     def spectral_compression(self) -> float: ...
 
 def distance_matrix(x: np.ndarray) -> np.ndarray: ...

@@ -276,11 +276,6 @@ def test_constrained_reproducibility(constrained_stencil):
 
 def test_constrained_stencil_properties(constrained_stencil):
     """Test properties of constrained stencil."""
-    # Test sparsity measurement
-    sparsity = constrained_stencil.sparsity
-    assert isinstance(sparsity, float)
-    assert 0.0 <= sparsity <= 1.0
-    
     # Test spectral compression
     compression = constrained_stencil.spectral_compression
     assert isinstance(compression, float)
@@ -337,7 +332,6 @@ def test_vector_and_linear_constraints():
         .constrain(
             constraints,
             spectral_compression_target=0.0,
-            corr_thres=0.0,
         )
         .build()
     )
@@ -418,8 +412,6 @@ def test_invalid_constraints_are_rejected(kwargs):
 @pytest.mark.parametrize(
     "kwargs",
     [
-        dict(corr_thres=-1.0),
-        dict(corr_thres=float("nan")),
         dict(spectral_compression_target=1.0),
         dict(spectral_compression_target=-0.1),
     ],
@@ -427,6 +419,20 @@ def test_invalid_constraints_are_rejected(kwargs):
 def test_invalid_thresholds_are_rejected(kwargs):
     with pytest.raises(ValueError):
         Stencil(**params).constrain(constraints, **kwargs)
+
+
+def test_removed_corr_thres_in_toml_is_rejected(tmp_path):
+    data = {
+        "stencil_spec": params,
+        "constraint_spec": {
+            "corr_thres": 0.001,
+            "constraints": [dict(x=25.0, y=25.0, z=25.0, u=0.5)],
+        },
+    }
+    path = tmp_path / "legacy_corr_thres.toml"
+    path.write_text(toml.dumps(data))
+    with pytest.raises(ValueError, match="corr_thres"):
+        Stencil.from_toml(path)
 
 
 def test_constraint_types_in_toml(tmp_path):
@@ -528,7 +534,6 @@ def test_off_grid_constraint_observation_is_preserved():
                 )
             ],
             spectral_compression_target=0.0,
-            corr_thres=0.0,
         )
         .build()
     )
@@ -701,14 +706,13 @@ components = base.stencil.spectral_component_grids()
 correlations = base.stencil.correlation_grids()
 impulses = base.stencil.spectral_impulses()
 rows = np.array([[1.2, 1.4, 1.5, 0.1]], dtype=np.float32)
-direct = base.stencil.constrain(rows, 0.0, 0.0, 1)
+direct = base.stencil.constrain(rows, 0.0, 1)
 direct.turbulence(0.5, 3, False)
-for threshold in (0.0, 0.2):
-    stencil = (Stencil(**params)
-               .constrain(constraints, corr_thres=threshold, spectral_compression_target=0.0)
-               .build(parallel=False))
-    stencil.turbulence(0.5, 3, parallel=False)
-    stencil.constraint_errors(0.5, 3, parallel=False)
+stencil = (Stencil(**params)
+           .constrain(constraints, spectral_compression_target=0.0)
+           .build(parallel=False))
+stencil.turbulence(0.5, 3, parallel=False)
+stencil.constraint_errors(0.5, 3, parallel=False)
 assert threads() == initial, (initial, threads())
 parallel = Stencil(**params).build(parallel=True)
 assert threads() > initial, (initial, threads())
