@@ -39,7 +39,6 @@ dev = [
     "mkdocstrings[python]>=0.22.0",
     "pymdown-extensions>=10.16.1",
     "pytest>=7.4.4",
-    "scipy>=1.5.4",
     "vl-convert-python>=1.7",
     "zensical>=0.0.2",
 ]

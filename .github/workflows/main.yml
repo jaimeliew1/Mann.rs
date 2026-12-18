@@ -224,7 +224,7 @@ jobs:
           source .examples-venv/bin/activate
           # Install the freshly built wheel first so PyPI's mannrs is never picked up
           uv pip install mannrs --no-index --no-deps --find-links dist --reinstall
-          uv pip install mannrs pytest matplotlib pillow scipy
+          uv pip install mannrs pytest matplotlib pillow
           pytest tests/test_examples.py -v
 
   # ============================================================

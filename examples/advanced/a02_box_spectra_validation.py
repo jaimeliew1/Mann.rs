@@ -8,7 +8,6 @@ Run:
 
 import numpy as np
 from mannrs import Stencil, mann_spectra
-from tqdm import trange
 import matplotlib.pyplot as plt
 
 # Parameters from Mann 1998 paper example
@@ -82,7 +81,7 @@ if __name__ == "__main__":
     stencil = Stencil(**params).build()
 
     Suu_list, Svv_list, Sww_list, Suw_list = [], [], [], []
-    for seed in trange(20):
+    for seed in range(20):
         wf = stencil.turbulence(AE, seed)
         f, Suu, Svv, Sww, Suw = calculate_box_spectra(
             wf.U, wf.V, wf.W, params["Lx"], params["Nx"]
