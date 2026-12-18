@@ -4,6 +4,27 @@
 //! turbulence boxes for wind turbine simulations. `Mannrs` is designed to be
 //! called from Python, however the underlying functions are also available in
 //! rust.
+//!
+//! A box is described by a [`StencilConfig`] and precomputed once as a
+//! [`Stencil`], which then generates any number of realizations. Velocity
+//! projections at chosen points are imposed by wrapping the stencil in a
+//! [`ConstrainedStencil`] built from [`Constraint`]s and [`ConstraintOptions`].
+//! Every computation takes an [`Execution`] to run serially or on the Rayon
+//! pool.
+//!
+//! ```ignore
+//! use mannrs::{Execution, Stencil, StencilConfig};
+//!
+//! let config = StencilConfig {
+//!     length_scale: 30.0,
+//!     gamma: 3.9,
+//!     box_lengths: [256.0, 64.0, 64.0],
+//!     grid_shape: [64, 16, 16],
+//!     aperiodic_axes: [false, true, true],
+//! };
+//! let stencil = Stencil::try_new(config, 0.0, Execution::Parallel)?;
+//! let (u, v, w) = stencil.generate_turbulence(0.05, 1, Execution::Parallel);
+//! ```
 mod constraint_system;
 mod constraints;
 mod fft;
@@ -26,6 +47,11 @@ pub use self::spectral_impulse::SpectralImpulseResponse;
 pub use self::stencil::{Stencil, StencilConfig};
 use self::tensors::{MannTensor, SpectralTensor};
 
+/// Mann spectra `(uu, vv, ww, uw)` at the longitudinal wave numbers `kx`,
+/// integrated over the lateral wave numbers.
+///
+/// `ae` is $\alpha\epsilon^{2/3}$, `l` the length scale $L$ and `gamma` the
+/// lifetime parameter $\Gamma$.
 pub fn mann_spectra(
     kx: &Array1<f32>,
     ae: f32,

@@ -10,7 +10,12 @@ use std::f32::consts::{PI, SQRT_2};
 
 /// Returns an array `(nx, ny, nz, 3)` of complex, gaussian distributed random
 /// numbers with unit variance.
-pub fn complex_random_gaussian(seed: u64, nx: usize, ny: usize, nz: usize) -> Array4<Complex32> {
+pub(crate) fn complex_random_gaussian(
+    seed: u64,
+    nx: usize,
+    ny: usize,
+    nz: usize,
+) -> Array4<Complex32> {
     let mut rng = ndarray_rand::rand::rngs::SmallRng::seed_from_u64(seed);
     let dist = Normal::new(0.0, SQRT_2.recip()).unwrap();
     let real: Array4<Complex32> = Array4::random_using((nx, ny, nz, 3), dist, &mut rng)
@@ -31,7 +36,7 @@ pub fn complex_random_gaussian(seed: u64, nx: usize, ny: usize, nz: usize) -> Ar
 /// field the covariance `ae (2 pi)^3 / V D D^T` of its wavenumber cell. The
 /// `kz = 0` and `kz = nz / 2` planes are made Hermitian, see
 /// [`hermitian_boundary_planes`]. The origin is zero.
-pub fn generate_velocity_spectra(
+pub(crate) fn generate_velocity_spectra(
     stencil: &ArrayView5<f32>,
     ae: f32,
     seed: u64,
@@ -119,7 +124,7 @@ fn hermitian_boundary_planes(spectra: &mut Array4<Complex32>) {
 }
 
 /// The three velocity fields on the extended grid.
-pub fn generate_velocity_fields(
+pub(crate) fn generate_velocity_fields(
     stencil: &ArrayView5<f32>,
     ae: f32,
     seed: u64,

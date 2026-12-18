@@ -11,7 +11,7 @@ use crate::stencil::Stencil;
 /// The window of fft-ordered modes retained along each axis, in the rolled
 /// order of `SpectralImpulseResponse`. End indices are exclusive.
 #[derive(Clone, Debug)]
-pub struct SpectralWindow {
+pub(crate) struct SpectralWindow {
     nx_extended: usize,
     ny_extended: usize,
     nz_extended: usize,
@@ -37,7 +37,7 @@ impl SpectralWindow {
     /// # Returns
     /// - `Some(SpectralWindow)` if input is non-empty
     /// - `None` if input is empty
-    pub fn combine_all<I>(iter: I) -> Option<Self>
+    pub(crate) fn combine_all<I>(iter: I) -> Option<Self>
     where
         I: IntoIterator<Item = SpectralWindow>,
     {
@@ -62,7 +62,7 @@ impl SpectralWindow {
     ///
     /// Each ratio is the size of the compressed range divided by the full dimension size.
     /// Values are in the range `(0.0, 1.0]`.
-    pub fn compression_ratios(&self) -> (f64, f64, f64) {
+    pub(crate) fn compression_ratios(&self) -> (f64, f64, f64) {
         let x_ratio = (self.ixmax - self.ixmin) as f64 / self.nx_extended as f64;
         let y_ratio = (self.iymax - self.iymin) as f64 / self.ny_extended as f64;
         let z_ratio = self.izmax as f64 / self.nz_extended as f64;
@@ -70,7 +70,7 @@ impl SpectralWindow {
     }
 
     /// Returns the total compression ratio as the product of per-axis ratios.
-    pub fn total_compression_ratio(&self) -> f64 {
+    pub(crate) fn total_compression_ratio(&self) -> f64 {
         let (rx, ry, rz) = self.compression_ratios();
         1.0 - (1.0 - rx) * (1.0 - ry) * (1.0 - rz)
     }
@@ -79,7 +79,7 @@ impl SpectralWindow {
 /// Largest magnitude of a kernel in each slice along x, y and z (in the rolled
 /// order of `SpectralImpulseResponse`, which has zero frequency in the middle)
 /// and overall. This is all that selects the retained window.
-pub struct KernelSliceMaxima {
+pub(crate) struct KernelSliceMaxima {
     x: Array1<f32>,
     y: Array1<f32>,
     z: Array1<f32>,
@@ -88,7 +88,7 @@ pub struct KernelSliceMaxima {
 
 impl KernelSliceMaxima {
     /// Maxima of an fft-ordered `(Nx, Ny, Nz/2 + 1)` real kernel.
-    pub fn of_spectrum(spectrum: &Array3<f32>) -> Self {
+    pub(crate) fn of_spectrum(spectrum: &Array3<f32>) -> Self {
         let (nx, ny, nz) = spectrum.dim();
         let (mut x, mut y, mut z) = (Array1::zeros(nx), Array1::zeros(ny), Array1::zeros(nz));
         for ((i, j, k), &value) in spectrum.indexed_iter() {
@@ -108,7 +108,7 @@ impl KernelSliceMaxima {
 
     /// The window of slices whose maximum is at least `threshold` times the peak.
     /// A last qualifying slice is included (the end indices are exclusive).
-    pub fn window(&self, threshold: f32) -> SpectralWindow {
+    pub(crate) fn window(&self, threshold: f32) -> SpectralWindow {
         let limit = threshold * self.peak;
         let span = |maxima: &Array1<f32>| {
             let first = maxima.iter().position(|&m| m >= limit).unwrap_or(0);
@@ -134,7 +134,7 @@ impl KernelSliceMaxima {
 }
 
 /// The window that retains every kernel down to the same relative `threshold`.
-pub fn combined_window(kernels: &[KernelSliceMaxima], threshold: f32) -> SpectralWindow {
+pub(crate) fn combined_window(kernels: &[KernelSliceMaxima], threshold: f32) -> SpectralWindow {
     SpectralWindow::combine_all(kernels.iter().map(|k| k.window(threshold)))
         .expect("at least one kernel is required")
 }
@@ -142,7 +142,7 @@ pub fn combined_window(kernels: &[KernelSliceMaxima], threshold: f32) -> Spectra
 /// Finds the relative threshold whose combined window discards the fraction
 /// `target` of the spectrum. The support sizes are discrete, so the achieved
 /// fraction is the smallest one at or above the target.
-pub fn threshold_for_compression(
+pub(crate) fn threshold_for_compression(
     kernels: &[KernelSliceMaxima],
     target: f64,
 ) -> Result<f32, String> {
@@ -157,14 +157,14 @@ pub fn threshold_for_compression(
 
 /// Signed mode number and fft-order index of one retained mode along an axis.
 #[derive(Clone, Copy, Debug)]
-pub struct Mode {
+pub(crate) struct Mode {
     pub index: usize,
     pub signed: i64,
 }
 
 /// Position of the kernel `(a, b)` among the six unique ones
 /// (UU, UV, UW, VV, VW, WW).
-pub fn kernel_index(a: usize, b: usize) -> usize {
+pub(crate) fn kernel_index(a: usize, b: usize) -> usize {
     [[0, 1, 2], [1, 3, 4], [2, 4, 5]][a][b]
 }
 
@@ -172,7 +172,7 @@ pub fn kernel_index(a: usize, b: usize) -> usize {
 /// support, stored on the same `(x, y, z)` mode lists. Both the constraint
 /// matrix and the field correction are built from these kernels, so they are
 /// consistent for every compression level.
-pub struct RetainedSpectrum {
+pub(crate) struct RetainedSpectrum {
     /// Real-space shape of the extended grid.
     pub shape: [usize; 3],
     pub x: Vec<Mode>,
@@ -185,7 +185,7 @@ impl RetainedSpectrum {
     /// `spectra` are fft-ordered `(Nx, Ny, Nz/2 + 1)` kernels and `window`
     /// the retained window of their `SpectralImpulseResponse` (rolled so that
     /// index `r` is signed mode `r - N/2`).
-    pub fn new(spectra: &[Array3<f32>; 6], window: &SpectralWindow) -> Self {
+    pub(crate) fn new(spectra: &[Array3<f32>; 6], window: &SpectralWindow) -> Self {
         let (nx, ny, nzh) = spectra[0].dim();
         let axis_modes = |range: std::ops::Range<usize>, n: usize| -> Vec<Mode> {
             range
@@ -217,13 +217,13 @@ impl RetainedSpectrum {
         }
     }
 
-    pub fn dim(&self) -> (usize, usize, usize) {
+    pub(crate) fn dim(&self) -> (usize, usize, usize) {
         (self.x.len(), self.y.len(), self.z.len())
     }
 
     /// Multiplicity of z mode `iz` in the half spectrum: the conjugate half is
     /// counted once, except for the zero and Nyquist planes.
-    pub fn z_weight(&self, iz: usize) -> f64 {
+    pub(crate) fn z_weight(&self, iz: usize) -> f64 {
         if self.z[iz].signed == 0 || 2 * iz == self.shape[2] {
             1.0
         } else {
@@ -233,7 +233,7 @@ impl RetainedSpectrum {
 
     /// Zero-pads values on the retained support into a full fft-ordered half
     /// spectrum `(Nx, Ny, Nz/2 + 1)`.
-    pub fn embed<S>(&self, retained: &ArrayBase<S, Ix3>) -> Array3<Complex32>
+    pub(crate) fn embed<S>(&self, retained: &ArrayBase<S, Ix3>) -> Array3<Complex32>
     where
         S: ndarray::Data<Elem = Complex32>,
     {
@@ -248,7 +248,7 @@ impl RetainedSpectrum {
 /// The six unique covariance kernels `D D^T` normalized to a unit `UU`
 /// variance, restricted to the support selected by the compression target.
 /// Also returns the fraction of the spectral support that was discarded.
-pub fn build_retained_spectrum(
+pub(crate) fn build_retained_spectrum(
     stencil: &Stencil,
     compression_target: f64,
 ) -> Result<(RetainedSpectrum, f64), String> {

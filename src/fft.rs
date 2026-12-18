@@ -10,7 +10,9 @@ use numpy::Complex32;
 /// Whether computation runs on the Rayon pool.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Execution {
+    /// Run on the calling thread.
     Serial,
+    /// Run on the Rayon thread pool.
     Parallel,
 }
 
@@ -90,6 +92,6 @@ impl Execution {
 }
 
 /// Serial `Execution::irfft3d`.
-pub fn irfft3d(input: &mut Array3<Complex32>) -> Array3<f32> {
+pub(crate) fn irfft3d(input: &mut Array3<Complex32>) -> Array3<f32> {
     Execution::Serial.irfft3d(input)
 }

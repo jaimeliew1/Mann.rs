@@ -3,7 +3,7 @@
 use ndarray::prelude::*;
 
 /// Unnormalized sinc squared function
-pub fn sinc2(x: f32) -> f32 {
+pub(crate) fn sinc2(x: f32) -> f32 {
     if x == 0.0 {
         1.0
     } else {
@@ -24,7 +24,7 @@ struct SimpsonRange {
 
 /// Adaptive Simpson quadrature of a 3x3 matrix valued function over
 /// `[lower, upper]`. Returns the integral and the number of evaluations.
-pub fn adaptive_quadrature<F>(
+pub(crate) fn adaptive_quadrature<F>(
     mut func: F,
     lower: f32,
     upper: f32,
@@ -101,7 +101,7 @@ where
 
 /// Nested [`adaptive_quadrature`] over `[x0, x1] x [y0, y1]`. The evaluation
 /// count is that of the inner integrals.
-pub fn adaptive_quadrature_2d<F>(
+pub(crate) fn adaptive_quadrature_2d<F>(
     mut func: F,
     x0: f32,
     x1: f32,
@@ -135,7 +135,7 @@ where
 ///
 /// # Returns
 /// * Approximate integral value.
-pub fn trapezoidal_integral_2d(f: &Array2<f32>, x: &Array1<f32>, y: &Array1<f32>) -> f32 {
+pub(crate) fn trapezoidal_integral_2d(f: &Array2<f32>, x: &Array1<f32>, y: &Array1<f32>) -> f32 {
     let nx = x.len();
     let ny = y.len();
 
@@ -169,14 +169,14 @@ pub fn trapezoidal_integral_2d(f: &Array2<f32>, x: &Array1<f32>, y: &Array1<f32>
 /// # Returns
 ///
 /// * A 2D ndarray where the element at (i, j) is the absolute distance between x[i] and x[j].
-pub fn distance_matrix(x: &Array1<f32>) -> Array2<f32> {
+pub(crate) fn distance_matrix(x: &Array1<f32>) -> Array2<f32> {
     let x_row: ArrayView2<f32> = x.view().insert_axis(ndarray::Axis(0)); // shape (1, n)
     let x_col: ArrayView2<f32> = x.view().insert_axis(ndarray::Axis(1)); // shape (n, 1)
     (&x_row - &x_col).mapv(f32::abs)
 }
 
 #[derive(Debug)]
-pub enum ThresholdError {
+pub(crate) enum ThresholdError {
     /// `f(low)` must be at most zero.
     CompressionRatioTooLow,
     /// `f(high)` must be positive.
@@ -185,7 +185,7 @@ pub enum ThresholdError {
 
 /// Bisects `[low, high]` for the smallest representable `x` with `f(x) > 0`,
 /// given `f(low) <= 0 < f(high)`.
-pub fn bisect_positive<F>(mut low: f32, mut high: f32, f: F) -> Result<f32, ThresholdError>
+pub(crate) fn bisect_positive<F>(mut low: f32, mut high: f32, f: F) -> Result<f32, ThresholdError>
 where
     F: Fn(f32) -> f64,
 {

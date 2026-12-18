@@ -4,6 +4,8 @@
 use ndarray::prelude::*;
 use numpy::Complex32;
 
+/// A spectral impulse response with its wave numbers, rolled so that zero
+/// frequency is in the middle of the x and y axes.
 pub struct SpectralImpulseResponse {
     pub impulse: Array3<Complex32>,
     pub kx: Array1<f32>,
@@ -34,7 +36,7 @@ impl SpectralImpulseResponse {
 }
 
 /// Rolls `arr` forward by `roll` elements, wrapping around.
-pub fn roll_1d_array(arr: &Array1<f32>, roll: &isize) -> Array1<f32> {
+pub(crate) fn roll_1d_array(arr: &Array1<f32>, roll: &isize) -> Array1<f32> {
     let n = arr.len() as isize;
     let roll = (roll % n + n) % n;
 
@@ -49,7 +51,12 @@ pub fn roll_1d_array(arr: &Array1<f32>, roll: &isize) -> Array1<f32> {
 }
 
 /// Rolls `arr` forward along each axis, wrapping around.
-pub fn roll_3d_array<T>(arr: &Array3<T>, xroll: &isize, yroll: &isize, zroll: &isize) -> Array3<T>
+pub(crate) fn roll_3d_array<T>(
+    arr: &Array3<T>,
+    xroll: &isize,
+    yroll: &isize,
+    zroll: &isize,
+) -> Array3<T>
 where
     T: Clone + Copy,
 {

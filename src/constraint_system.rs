@@ -24,7 +24,7 @@ const ALIGNMENT_TOLERANCE: f64 = 1e-4;
 
 /// A constraint resolved onto the grid: a unit `direction`, the `value` of its
 /// projection and the position in grid units (`x / dx`).
-pub struct Observation {
+pub(crate) struct Observation {
     pub grid_position: [f64; 3],
     pub aligned: Option<[usize; 3]>,
     pub direction: [f64; 3],
@@ -32,7 +32,7 @@ pub struct Observation {
 }
 
 /// Validates the constraints and resolves them onto the grid of `config`.
-pub fn observations(
+pub(crate) fn observations(
     config: &StencilConfig,
     constraints: &[Constraint],
 ) -> Result<Vec<Observation>, String> {
@@ -95,7 +95,7 @@ pub fn observations(
 /// integer arithmetic.
 ///
 /// Probe-volume weights multiply these factors without changing the solve.
-pub fn axis_phase(n: usize, mode: i64, u: f64) -> Complex64 {
+pub(crate) fn axis_phase(n: usize, mode: i64, u: f64) -> Complex64 {
     let turns = if u == u.round() {
         (mode * u as i64).rem_euclid(n as i64) as f64 / n as f64
     } else {
@@ -121,7 +121,7 @@ pub fn axis_phase(n: usize, mode: i64, u: f64) -> Complex64 {
 /// transform and so by this sum. At grid points this equals the `irfft3d`
 /// output.
 #[cfg(test)]
-pub fn fourier_observation_grid(
+pub(crate) fn fourier_observation_grid(
     u_f: [&Array3<Complex32>; 3],
     position: [f64; 3],
     direction: [f64; 3],
@@ -130,7 +130,7 @@ pub fn fourier_observation_grid(
 }
 
 /// [`fourier_observation_grid`] with a choice of serial or parallel summation.
-pub fn fourier_observation_grid_with_execution(
+pub(crate) fn fourier_observation_grid_with_execution(
     u_f: [&Array3<Complex32>; 3],
     position: [f64; 3],
     direction: [f64; 3],
@@ -186,7 +186,7 @@ pub fn fourier_observation_grid_with_execution(
 /// [`fourier_observation_grid`] with `position` and the grid spacing `dx` in
 /// physical units.
 #[cfg(test)]
-pub fn fourier_observation(
+pub(crate) fn fourier_observation(
     u_f: [&Array3<Complex32>; 3],
     dx: [f32; 3],
     position: [f32; 3],
@@ -199,14 +199,14 @@ pub fn fourier_observation(
 /// Per-axis spectral factors `exp(+2 pi i k.x)` of an observation on the
 /// retained modes.
 #[derive(Clone)]
-pub struct ObservationPhases {
+pub(crate) struct ObservationPhases {
     pub x: Vec<Complex64>,
     pub y: Vec<Complex64>,
     pub z: Vec<Complex64>,
 }
 
 impl ObservationPhases {
-    pub fn new(spectrum: &RetainedSpectrum, u: [f64; 3]) -> Self {
+    pub(crate) fn new(spectrum: &RetainedSpectrum, u: [f64; 3]) -> Self {
         let axis = |modes: &[Mode], n: usize, u: f64| -> Vec<Complex64> {
             modes.iter().map(|m| axis_phase(n, m.signed, u)).collect()
         };
@@ -248,14 +248,14 @@ fn axis_taps(lag: f64, n: usize) -> ([(usize, f64); 2], usize) {
 /// every whole-grid lag of the extended grid (one inverse FFT of the retained
 /// kernel). Entries between grid nodes are trilinearly interpolated, which is
 /// exact for lags that are whole grid spacings and approximate otherwise.
-pub struct PairEvaluator<'a> {
+pub(crate) struct PairEvaluator<'a> {
     spectrum: &'a RetainedSpectrum,
     observations: &'a [Observation],
     tables: [Option<Array3<f32>>; 6],
 }
 
 impl<'a> PairEvaluator<'a> {
-    pub fn new(spectrum: &'a RetainedSpectrum, observations: &'a [Observation]) -> Self {
+    pub(crate) fn new(spectrum: &'a RetainedSpectrum, observations: &'a [Observation]) -> Self {
         let active: Vec<bool> = (0..3)
             .map(|a| observations.iter().any(|o| o.direction[a] != 0.0))
             .collect();
@@ -276,7 +276,7 @@ impl<'a> PairEvaluator<'a> {
     }
 
     /// `A[i, j]`.
-    pub fn entry(&self, i: usize, j: usize) -> f64 {
+    pub(crate) fn entry(&self, i: usize, j: usize) -> f64 {
         let (oi, oj) = (&self.observations[i], &self.observations[j]);
         let coefficients = kernel_coefficients(&oi.direction, &oj.direction);
         let shape = self.spectrum.shape;
@@ -304,7 +304,7 @@ impl<'a> PairEvaluator<'a> {
     }
 
     /// Fills `out[k] = A[i, i + k]`.
-    pub fn fill_row(&self, i: usize, out: &mut [f64]) {
+    pub(crate) fn fill_row(&self, i: usize, out: &mut [f64]) {
         for (offset, entry) in out.iter_mut().enumerate() {
             *entry = self.entry(i, i + offset);
         }
@@ -316,7 +316,7 @@ const SINGULAR_PIVOT: f64 = 1e-12;
 
 /// Factorization of `A`: dense Cholesky for the exact system, sparse LU when
 /// small entries were dropped.
-pub enum Factorization {
+pub(crate) enum Factorization {
     Dense {
         factor: Vec<f64>,
         n: usize,
@@ -332,7 +332,7 @@ impl Factorization {
     /// Assembles and factorizes `A`. Entries with `|A_ij| <= threshold` are
     /// dropped (the diagonal is kept); a zero threshold keeps the exact dense
     /// matrix. Returns the fraction of dropped entries.
-    pub fn new(
+    pub(crate) fn new(
         evaluator: &PairEvaluator,
         threshold: f32,
         execution: Execution,
@@ -420,7 +420,7 @@ impl Factorization {
         ))
     }
 
-    pub fn solve(&self, rhs: &[f64], execution: Execution) -> Vec<f64> {
+    pub(crate) fn solve(&self, rhs: &[f64], execution: Execution) -> Vec<f64> {
         match self {
             Factorization::Dense { factor, n } => {
                 let mut solution = rhs.to_vec();

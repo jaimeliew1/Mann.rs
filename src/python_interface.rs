@@ -317,7 +317,7 @@ impl RustConstrainedStencil {
 }
 
 #[pymodule]
-pub fn mannrs(m: &Bound<'_, PyModule>) -> PyResult<()> {
+pub(crate) fn mannrs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<RustStencil>()?;
     m.add_class::<RustConstrainedStencil>()?;
 

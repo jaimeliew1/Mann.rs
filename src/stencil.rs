@@ -12,15 +12,15 @@ use ndarray::prelude::*;
 use ndarray::{concatenate, Zip};
 
 /// Three arrays, one per velocity component `(u, v, w)`.
-pub type VelocityComponents<T> = (Array3<T>, Array3<T>, Array3<T>);
+pub(crate) type VelocityComponents<T> = (Array3<T>, Array3<T>, Array3<T>);
 
 /// Four arrays, one per unique tensor component `(uu, vv, ww, uw)`.
-pub type TensorComponents<T> = (Array3<T>, Array3<T>, Array3<T>, Array3<T>);
+pub(crate) type TensorComponents<T> = (Array3<T>, Array3<T>, Array3<T>, Array3<T>);
 
 /// Returns the frequency components for a fft given a signal length (`n`) and a
 /// sampling distance. This function replicates the behaviour of
 /// `numpy.fft.fftfreq`.
-pub fn fftfreq(n: usize, dx: f32) -> Array1<f32> {
+pub(crate) fn fftfreq(n: usize, dx: f32) -> Array1<f32> {
     let df = 1.0 / ((n as f32) * dx);
     let n_positive = (n as i32 - 1) / 2 + 1;
     let f1: Array1<f32> = Array1::from_iter(0..n_positive).mapv(|elem| elem as f32);
@@ -31,7 +31,7 @@ pub fn fftfreq(n: usize, dx: f32) -> Array1<f32> {
 /// Returns the frequency components for a real fft given a signal length (`n`)
 /// and a sampling distance. This function replicates the behaviour of
 /// `numpy.fft.rfftfreq`.
-pub fn rfftfreq(n: usize, dx: f32) -> Array1<f32> {
+pub(crate) fn rfftfreq(n: usize, dx: f32) -> Array1<f32> {
     let df = 1.0 / ((n as f32) * dx);
     let n_modes = (n as i32) / 2 + 1;
     let f: Array1<f32> = Array1::from_iter(0..n_modes).mapv(|elem| elem as f32);
@@ -39,7 +39,7 @@ pub fn rfftfreq(n: usize, dx: f32) -> Array1<f32> {
 }
 
 /// Returns wave numbers for a turbulence box specification.
-pub fn freq_components(
+pub(crate) fn freq_components(
     box_lengths: [f32; 3],
     grid_shape: [usize; 3],
 ) -> (Array1<f32>, Array1<f32>, Array1<f32>) {
