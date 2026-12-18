@@ -1,11 +1,13 @@
 """
-Generates a synthetic turbulence field and compares its computed power spectra
-against theoretical Mann spectra.
+Compares the spectra of generated turbulence boxes with the theoretical Mann
+spectra (solid: average of 20 boxes, dashed: theory).
+
+Run:
+    python examples/advanced/a02_box_spectra_validation.py
 """
 
 import numpy as np
 from mannrs import Stencil, mann_spectra
-from tqdm import trange
 import matplotlib.pyplot as plt
 
 # Parameters from Mann 1998 paper example
@@ -20,8 +22,7 @@ params = {
     "Nz": 64,
 }
 
-ae = 1
-
+AE = 1
 
 def calculate_box_spectra(
     U: np.ndarray, V: np.ndarray, W: np.ndarray, Lx: float, Nx: int
@@ -80,8 +81,8 @@ if __name__ == "__main__":
     stencil = Stencil(**params).build()
 
     Suu_list, Svv_list, Sww_list, Suw_list = [], [], [], []
-    for seed in trange(20):
-        wf = stencil.turbulence(ae, seed)
+    for seed in range(20):
+        wf = stencil.turbulence(AE, seed)
         f, Suu, Svv, Sww, Suw = calculate_box_spectra(
             wf.U, wf.V, wf.W, params["Lx"], params["Nx"]
         )
@@ -92,7 +93,7 @@ if __name__ == "__main__":
         Suw_list.append(Suw)
 
     f_a = np.logspace(-2, 1)
-    Suu_a, Svv_a, Sww_a, Suw_a = mann_spectra(f_a, ae, params["L"], params["gamma"])
+    Suu_a, Svv_a, Sww_a, Suw_a = mann_spectra(f_a, AE, params["L"], params["gamma"])
 
     c = [plt.cm.tab20(x / 10) for x in [0, 1, 2, 3]]
     c_anal = [plt.cm.tab20(x / 10 + 1 / 20) for x in [0, 1, 2, 3]]

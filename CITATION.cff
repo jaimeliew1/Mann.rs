@@ -24,8 +24,24 @@ preferred-citation:
   issue: "1"
   pages: "012050"
   year: "2023"
-  publisher: "IOP Publishing"
+  publisher:
+    name: "IOP Publishing"
 references:
+  - type: article
+    authors:
+      - family-names: Liew
+        given-names: Jaime
+      - family-names: Haghshenas
+        given-names: Armin
+      - family-names: Asmuth
+        given-names: Henrik
+    title: "Rapid Generation of Constrained Mann Turbulence Using Compressed Spectral Superposition"
+    journal: "Journal of Physics: Conference Series"
+    volume: "3224"
+    issue: "3"
+    publisher:
+      name: "IOP Publishing"
+    year: "2026"
   - type: software
     authors:
       - family-names: Liew

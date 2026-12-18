@@ -9,7 +9,7 @@
 
 **Mann.rs** is a high-performance turbulent wind field generator based on the Mann turbulence model, designed for wind turbine and wind farm simulations. It produces three-dimensional coherent wind fields and supports both unconstrained and constrained turbulence generation.
 
-Built in Rust for speed and efficiency, Mann.rs provides seamless Python bindings and a command-line interface for easy integration and scalability into engineering workflows.
+Built in Rust for speed and efficiency, Mann.rs provides a Python interface that fits into engineering workflows and scales to very large, high-resolution boxes. A command-line tool is available for batch jobs.
 
 For more information, see the [**Documentation**](https://jaimeliew1.github.io/Mann.rs/).
 
@@ -19,31 +19,42 @@ For more information, see the [**Documentation**](https://jaimeliew1.github.io/M
 pip install mannrs
 ```
 For more details on the installation process, see the [**installation Guide**](https://jaimeliew1.github.io/Mann.rs/installation/).
+
 ## **Usage**
 
-### **Command line**
-```bash
-mannrs input.toml
-```
-Define your simulation parameters in a TOML file. See the [**Input file format**](https://jaimeliew1.github.io/Mann.rs/api/schema/) for details.
-
-### **Python**
+Build a stencil once, then generate as many turbulence boxes as you need:
 
 ```python
 from mannrs import Stencil
 
-...
-
-(
-    Stencil(**mann_params)    # Define a stencil with Mann parameters
-    .constrain(constraints)   # Apply velocity constraints (optional)
-    .build()                  # Build the turbulence stencil
-    .turbulence(ae, seed)     # Generate turbulent wind field
-    .write("out.npz")         # Save windfield to file
+mann_params = dict(
+    L=30.0, gamma=3.2,               # Mann length scale (m) and anisotropy
+    Lx=6000.0, Ly=200.0, Lz=200.0,   # box size (m)
+    Nx=8192, Ny=32, Nz=32,           # grid points
 )
 
+stencil = Stencil(**mann_params).build()   # the expensive step, done once
+
+for seed in range(10):
+    windfield = stencil.turbulence(ae=0.1, seed=seed)   # cheap
+    windfield.write(f"box_{seed}.npz")
 ```
+
+Make the turbulence match measured velocities by adding constraints before building:
+
+```python
+from mannrs import Constraint
+
+constraints = [
+    Constraint.velocity(x=1000.0, y=100.0, z=100.0, u=2.0),
+    Constraint.velocity(x=2000.0, y=100.0, z=100.0, u=-1.5),
+]
+stencil = Stencil(**mann_params).constrain(constraints).build()
+```
+
 For a step-by-step walkthrough, visit the [**Basic usage**](https://jaimeliew1.github.io/Mann.rs/usage/basic_usage/) page.
+
+Simulations can also be described in a TOML file and run with `mannrs input.toml`. See [**Command line and input files**](https://jaimeliew1.github.io/Mann.rs/usage/command_line/).
 
 
 

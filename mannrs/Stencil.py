@@ -2,14 +2,29 @@ from __future__ import annotations
 
 from pathlib import Path
 from time import perf_counter
-from typing import Literal, Optional, Union
+from math import cos, hypot, isclose, radians, sin
+from typing import Annotated, Literal, Optional, Union
 
 import numpy as np
 import toml
-from pydantic import BaseModel, Field, ValidationError, PositiveInt, PositiveFloat
+from pydantic import (
+    BaseModel,
+    Field,
+    NonNegativeInt,
+    PositiveFloat,
+    PositiveInt,
+    ValidationError,
+    model_validator,
+)
 
+from .Diagnostics import BuildDiagnostics, TurbulenceDiagnostics
 from .mannrs import RustConstrainedStencil, RustStencil
 from .Windfield import Windfield
+
+
+Finite = Annotated[float, Field(allow_inf_nan=False)]
+
+Vector3 = tuple[Finite, Finite, Finite]
 
 
 class Stencil(BaseModel, extra="allow"):
@@ -33,19 +48,26 @@ class Stencil(BaseModel, extra="allow"):
     def constrain(
         self,
         constraints: list[Constraint],
-        spectral_compression_target: float = 0.8,
-        corr_thres: float = 0.0001,
+        spectral_compression_target: float = 0.5,
+        refinement_iterations: int = 5,
     ) -> Stencil:
         """
         Apply constraints to the stencil.
-        Returns a ConstrainedStencil object.
+        Returns a new `Stencil` that includes the constraints; call `build()` on it.
+
+        Constraint values are velocity fluctuations (zero mean), at any position
+        inside the box. Constraints on grid nodes are met exactly; off-grid
+        constraints are refined `refinement_iterations` times per realization.
+        Singular constraint sets (duplicates, linearly dependent or too many
+        for the retained spectrum) raise a ValueError when the stencil is built.
+        Check the fit of a generated box with `StencilInstance.turbulence_with_diagnostics`.
         """
         return Stencil(
             stencil_spec=self.stencil_spec,
             constraint_spec=ConstraintSpec(
                 constraints=constraints,
                 spectral_compression_target=spectral_compression_target,
-                corr_thres=corr_thres,
+                refinement_iterations=refinement_iterations,
             ),
         )
 
@@ -70,11 +92,24 @@ class Stencil(BaseModel, extra="allow"):
         """
         Materialize the Mann turbulence stencil in memory.
         """
+        instance, _ = self.build_with_diagnostics(parallel=parallel)
+        return instance
+
+    def build_with_diagnostics(
+        self, parallel: bool = True
+    ) -> tuple[StencilInstance, BuildDiagnostics]:
+        """
+        Materialize the Mann turbulence stencil in memory and return build diagnostics.
+        """
         benchmark = {}
         tstart = perf_counter()
         if self.constrained:
             _constraints = np.array(
-                [[x.x, x.y, x.z, x.u] for x in self.constraint_spec.constraints],
+                [
+                    row
+                    for constraint in self.constraint_spec.constraints
+                    for row in constraint.to_observation_rows()
+                ],
                 dtype=np.float32,
             )
             stencil = RustConstrainedStencil(
@@ -91,11 +126,10 @@ class Stencil(BaseModel, extra="allow"):
                 self.stencil_spec.aperiodic_z,
                 _constraints,
                 parallel,
-                corr_thres=self.constraint_spec.corr_thres,
                 spectral_compression_target=self.constraint_spec.spectral_compression_target,
+                refinement_iterations=self.constraint_spec.refinement_iterations,
                 sinc_thres=self.stencil_spec.sinc_thres,
             )
-            benchmark["sparsity"] = stencil.sparsity()
             benchmark["spectral_compression"] = stencil.spectral_compression()
         else:
             stencil = RustStencil(
@@ -115,8 +149,9 @@ class Stencil(BaseModel, extra="allow"):
             )
 
         benchmark["stencil_time"] = perf_counter() - tstart
+        diagnostics = BuildDiagnostics.model_validate(stencil.build_diagnostics())
 
-        return StencilInstance(stencil, benchmark, self)
+        return StencilInstance(stencil, benchmark, self), diagnostics
 
     def turbulence(self, *_, **__):
         raise RuntimeError(
@@ -139,7 +174,6 @@ class StencilInstance:
         self.stencil: Union[RustStencil, RustConstrainedStencil] = stencil
         self.params: Stencil = params
         self.benchmark: dict = benchmark
-        self.sparsity: Union[float, None] = benchmark.get("sparsity")
         self.spectral_compression: Union[float, None] = benchmark.get(
             "spectral_compression"
         )
@@ -158,7 +192,8 @@ class StencilInstance:
 
     def turbulence(self, ae: float, seed: int, parallel: bool = True) -> Windfield:
         """
-        Generate a constrained 3D Mann turbulence field realization.
+        Generate a 3D Mann turbulence field realization. If the stencil was built
+        with constraints, the field matches them.
 
         Parameters
         ----------
@@ -172,12 +207,28 @@ class StencilInstance:
         Returns
         -------
         Windfield
-            Resultant turbulent velocity field.
+            Resultant turbulent velocity field, with zero mean (fluctuations only).
         """
         U, V, W = self.stencil.turbulence(float(ae), int(seed), parallel)
         x, y, z = self.get_axes()
 
         return Windfield(U, V, W, x, y, z)
+
+    def turbulence_with_diagnostics(
+        self, ae: float, seed: int, parallel: bool = True
+    ) -> tuple[Windfield, TurbulenceDiagnostics]:
+        """
+        Generate a 3D Mann turbulence field realization alongside generation
+        diagnostics (step timings and, for constrained stencils, remaining
+        constraint errors and refinement convergence history).
+        """
+        (U, V, W), raw_diag = self.stencil.turbulence_with_diagnostics(
+            float(ae), int(seed), parallel
+        )
+        x, y, z = self.get_axes()
+        diagnostics = TurbulenceDiagnostics.model_validate(raw_diag)
+
+        return Windfield(U, V, W, x, y, z), diagnostics
 
 
 class StencilSpec(BaseModel, extra="allow"):
@@ -218,34 +269,143 @@ class ConstraintSpec(BaseModel, extra="allow"):
 
     constraints: list[Constraint] = Field(..., repr=False)
     """List of velocity constraints at certain positions in 3D space."""
-    spectral_compression_target: float = 0.8
-    """Desired compression ratio for the constraint impulse response."""
-    corr_thres: float = 0.0001
-    """Threshold for sparsifying the constraint correlation matrix."""
+    spectral_compression_target: float = Field(0.5, ge=0, lt=1)
+    """Requested compression ratio for the constraint impulse response, in [0, 1).
+    The fraction of the spectrum actually discarded is at least the target, and
+    exceeds it by a few slices at most (see `StencilInstance.spectral_compression`).
+    Too high a target leaves too few modes for many constraints and raises a
+    singular-system error."""
+    refinement_iterations: NonNegativeInt = 5
+    """Refinement passes per turbulence box for constraints that are not on grid nodes.
+    The constraint matrix of such constraints is interpolated, which is cheap but
+    approximate. Each pass measures the remaining constraint error exactly and solves
+    for it, which reduces the error at a cost of one correction per pass. 0 is plain
+    interpolation. Constraints on grid nodes are exact and ignore this setting. Dense
+    sets of constraints between grid nodes (spacing below the length scale) converge
+    slowly or not at all; check `StencilInstance.turbulence_with_diagnostics`."""
+
+    @model_validator(mode="after")
+    def validate_spec(self) -> ConstraintSpec:
+        if self.model_extra and "corr_thres" in self.model_extra:
+            raise ValueError(
+                "corr_thres has been removed; the exact dense Cholesky solver is always used"
+            )
+        return self
 
 
-class Constraint(BaseModel, extra="allow"):
+class Constraint(BaseModel, extra="forbid"):
     """
-    A velocity constraint at a specific point in space.
+    A velocity or line-of-sight constraint at a specific point in space.
+
+    Use `Constraint.velocity` for one or more velocity components, or
+    `Constraint.los` for the velocity projected along a unit direction.
+    Direct construction without a type defaults to a velocity constraint.
     """
 
-    x: float
+    type: Literal["velocity", "los"] = "velocity"
+    x: Finite
     """X-coordinate of the constraint point (m)."""
-    y: float
+    y: Finite
     """Y-coordinate of the constraint point (m)."""
-    z: float
+    z: Finite
     """Z-coordinate of the constraint point (m)."""
-    u: float
-    """Desired streamwise (x-direction) velocity at the constraint point (m/s)."""
+    u: Optional[Finite] = None
+    """Desired streamwise velocity (m/s)."""
+    v: Optional[Finite] = None
+    """Desired lateral velocity (m/s)."""
+    w: Optional[Finite] = None
+    """Desired vertical velocity (m/s)."""
+    direction: Optional[Vector3] = None
+    """Unit direction `n` of the observed velocity projection `n . (u, v, w)`."""
+    value: Optional[Finite] = None
+    """Desired velocity along `direction` (m/s)."""
 
     def __init__(self, *args, **kwargs):
-        try:
-            super().__init__(**kwargs)
-        except ValidationError:
-            if len(args) == 4:
-                super().__init__(x=args[0], y=args[1], z=args[2], u=args[3])
-            else:
-                raise
+        if args:
+            if len(args) != 3 or {"x", "y", "z"} & kwargs.keys():
+                raise TypeError(
+                    "only the position can be positional: Constraint(x, y, z, u=...); "
+                    "pass u, v, w, direction and value as keywords"
+                )
+            kwargs = {**dict(zip(("x", "y", "z"), args)), **kwargs}
+        super().__init__(**kwargs)
+
+    @classmethod
+    def velocity(
+        cls, x: float, y: float, z: float, *,
+        u: Optional[float] = None,
+        v: Optional[float] = None,
+        w: Optional[float] = None,
+    ) -> Constraint:
+        """Constrain any supplied velocity components at a point."""
+        return cls(x=x, y=y, z=z, type="velocity", u=u, v=v, w=w)
+
+    @staticmethod
+    def los_direction(azimuth_deg: float, elevation_deg: float) -> Vector3:
+        """
+        Unit vector of a beam pointing outward from the lidar. The azimuth is
+        measured from +x toward +y and the elevation above the horizontal.
+        """
+        azimuth, elevation = radians(azimuth_deg), radians(elevation_deg)
+        return (
+            cos(elevation) * cos(azimuth),
+            cos(elevation) * sin(azimuth),
+            sin(elevation),
+        )
+
+    @classmethod
+    def los(
+        cls,
+        x: float,
+        y: float,
+        z: float,
+        *,
+        direction: Vector3,
+        value: float,
+    ) -> Constraint:
+        """
+        Constrain the velocity along a unit line-of-sight direction.
+
+        For a beam pointing outward from the lidar, `value` is positive away
+        from the instrument and has the mean wind already subtracted.
+        """
+        return cls(x=x, y=y, z=z, type="los", direction=direction, value=value)
+
+    @model_validator(mode="after")
+    def validate_observation(self) -> Constraint:
+        component_values = (self.u, self.v, self.w)
+        has_component_values = any(value is not None for value in component_values)
+        if self.type == "los":
+            if has_component_values:
+                raise ValueError("LOS constraints cannot include velocity components")
+            if self.direction is None or self.value is None:
+                raise ValueError("LOS constraints require direction and value")
+            if not isclose(hypot(*self.direction), 1.0, rel_tol=1e-6, abs_tol=1e-6):
+                raise ValueError("LOS direction must be a unit vector")
+        else:
+            if self.direction is not None or self.value is not None:
+                raise ValueError("velocity constraints cannot include direction or value")
+            if not has_component_values:
+                raise ValueError("provide at least one of u, v, or w")
+
+        return self
+
+    def to_observation_rows(
+        self,
+    ) -> list[tuple[float, float, float, float, float, float, float]]:
+        if self.type == "los":
+            assert self.direction is not None
+            assert self.value is not None
+            return [(self.x, self.y, self.z, *self.direction, self.value)]
+
+        rows = []
+        if self.u is not None:
+            rows.append((self.x, self.y, self.z, 1.0, 0.0, 0.0, self.u))
+        if self.v is not None:
+            rows.append((self.x, self.y, self.z, 0.0, 1.0, 0.0, self.v))
+        if self.w is not None:
+            rows.append((self.x, self.y, self.z, 0.0, 0.0, 1.0, self.w))
+        return rows
 
 
 class TurbulenceSpec(BaseModel, extra="allow"):
@@ -277,3 +437,14 @@ class TurbulenceSpec(BaseModel, extra="allow"):
             .velocity_offset(self.u_offset)
         )
         wf.write(self.output, format=self.format)
+
+    def generate_and_save_with_diagnostics(
+        self, stencil: StencilInstance, parallel: bool = True
+    ) -> TurbulenceDiagnostics:
+        wf, diagnostics = stencil.turbulence_with_diagnostics(
+            self.ae, self.seed, parallel=parallel
+        )
+        wf.translate(self.y_offset, self.z_offset).velocity_offset(self.u_offset).write(
+            self.output, format=self.format
+        )
+        return diagnostics

@@ -1,39 +1,75 @@
-#![allow(non_snake_case)]
 //! Coherence turbulence box generation using the Mann turbulence model.
 //!
 //! `Mannrs` provides a computationally efficient module for generating Mann
 //! turbulence boxes for wind turbine simulations. `Mannrs` is designed to be
 //! called from Python, however the underlying functions are also available in
 //! rust.
+//!
+//! A box is described by a [`StencilConfig`] and precomputed once as a
+//! [`Stencil`], which then generates any number of realizations. Velocity
+//! projections at chosen points are imposed by wrapping the stencil in a
+//! [`ConstrainedStencil`] built from [`Constraint`]s and [`ConstraintOptions`].
+//! Every computation takes an [`Execution`] to run serially or on the Rayon
+//! pool.
+//!
+//! ```ignore
+//! use mannrs::{Execution, Stencil, StencilConfig};
+//!
+//! let config = StencilConfig {
+//!     length_scale: 30.0,
+//!     gamma: 3.9,
+//!     box_lengths: [256.0, 64.0, 64.0],
+//!     grid_shape: [64, 16, 16],
+//!     aperiodic_axes: [false, true, true],
+//! };
+//! let stencil = Stencil::try_new(config, 0.0, Execution::Parallel)?;
+//! let (u, v, w) = stencil.generate_turbulence(0.05, 1, Execution::Parallel);
+//! ```
+//!
+//! The Python bindings are behind the `python` feature, which is off by
+//! default. `ndarray` is re-exported so that its version need not be matched.
+mod constraint_system;
+mod constraints;
+mod diagnostics;
+mod fft;
+mod generation;
+mod numerics;
+#[cfg(feature = "python")]
 mod python_interface;
-mod tensors;
-mod tests;
-mod utilities;
-mod unconstrained;
-mod constrained;
 mod spectral_impulse;
+mod spectral_support;
+mod stencil;
+pub mod tensors;
+mod tests;
 
-
-use std::f32::consts::PI;
 use ndarray::prelude::*;
+use std::f32::consts::PI;
 
+pub use ndarray;
 
-
-pub use self::tensors::Tensors;
-pub use self::unconstrained::{Stencil, StencilParams};
-pub use self::constrained::{ConstrainedStencil, Constraint};
+pub use self::constraints::{ConstrainedStencil, Constraint, ConstraintOptions};
+pub use self::diagnostics::{
+    BuildDiagnostics, BuildTimings, ConstraintBuildDiagnostics, ConstraintTurbulenceDiagnostics,
+    TurbulenceDiagnostics, TurbulenceTimings,
+};
+pub use self::fft::Execution;
+use self::numerics::trapezoidal_integral_2d;
 pub use self::spectral_impulse::SpectralImpulseResponse;
-use self::utilities::trapezoidal_integral_2d;
-use tensors::Tensors::{Sheared, TensorGenerator};
+pub use self::stencil::{Stencil, StencilConfig};
+use self::tensors::{MannTensor, SpectralTensor};
 
-
+/// Mann spectra `(uu, vv, ww, uw)` at the longitudinal wave numbers `kx`,
+/// integrated over the lateral wave numbers.
+///
+/// `ae` is $\alpha\epsilon^{2/3}$, `l` the length scale $L$ and `gamma` the
+/// lifetime parameter $\Gamma$.
 pub fn mann_spectra(
     kx: &Array1<f32>,
     ae: f32,
     l: f32,
     gamma: f32,
 ) -> (Array1<f32>, Array1<f32>, Array1<f32>, Array1<f32>) {
-    let tensor_gen = Sheared::from_params(ae, l, gamma);
+    let tensor_gen = MannTensor::new(ae, l, gamma);
     let nr = 150;
     let ntheta = 30;
 
