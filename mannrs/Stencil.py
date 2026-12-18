@@ -17,6 +17,7 @@ from pydantic import (
     model_validator,
 )
 
+from .Diagnostics import BuildDiagnostics, TurbulenceDiagnostics
 from .mannrs import RustConstrainedStencil, RustStencil
 from .Windfield import Windfield
 
@@ -59,7 +60,7 @@ class Stencil(BaseModel, extra="allow"):
         constraints are refined `refinement_iterations` times per realization.
         Singular constraint sets (duplicates, linearly dependent or too many
         for the retained spectrum) raise a ValueError when the stencil is built.
-        Check the fit of a generated box with `StencilInstance.constraint_errors`.
+        Check the fit of a generated box with `StencilInstance.turbulence_with_diagnostics`.
         """
         return Stencil(
             stencil_spec=self.stencil_spec,
@@ -90,6 +91,15 @@ class Stencil(BaseModel, extra="allow"):
     def build(self, parallel: bool = True) -> StencilInstance:
         """
         Materialize the Mann turbulence stencil in memory.
+        """
+        instance, _ = self.build_with_diagnostics(parallel=parallel)
+        return instance
+
+    def build_with_diagnostics(
+        self, parallel: bool = True
+    ) -> tuple[StencilInstance, BuildDiagnostics]:
+        """
+        Materialize the Mann turbulence stencil in memory and return build diagnostics.
         """
         benchmark = {}
         tstart = perf_counter()
@@ -139,8 +149,9 @@ class Stencil(BaseModel, extra="allow"):
             )
 
         benchmark["stencil_time"] = perf_counter() - tstart
+        diagnostics = BuildDiagnostics.model_validate(stencil.build_diagnostics())
 
-        return StencilInstance(stencil, benchmark, self)
+        return StencilInstance(stencil, benchmark, self), diagnostics
 
     def turbulence(self, *_, **__):
         raise RuntimeError(
@@ -167,20 +178,6 @@ class StencilInstance:
             "spectral_compression"
         )
         self.stencil_time: Union[float, None] = benchmark.get("stencil_time")
-
-    def constraint_errors(
-        self, ae: float, seed: int, parallel: bool = True
-    ) -> np.ndarray:
-        """
-        Remaining error `value - observed` of every constraint (one per observation,
-        in the order of the constraints, with the observation direction normalized to
-        a unit vector) in the field that `turbulence(ae, seed)` returns. Observations are
-        evaluated on the Fourier series of the extended field, so they also cover
-        constraints between grid nodes. Use it to study `refinement_iterations`.
-        """
-        if not self.params.constrained:
-            raise RuntimeError("Only a constrained stencil has constraint errors.")
-        return self.stencil.constraint_errors(float(ae), int(seed), parallel)
 
     def get_axes(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """
@@ -216,6 +213,22 @@ class StencilInstance:
         x, y, z = self.get_axes()
 
         return Windfield(U, V, W, x, y, z)
+
+    def turbulence_with_diagnostics(
+        self, ae: float, seed: int, parallel: bool = True
+    ) -> tuple[Windfield, TurbulenceDiagnostics]:
+        """
+        Generate a 3D Mann turbulence field realization alongside generation
+        diagnostics (step timings and, for constrained stencils, remaining
+        constraint errors and refinement convergence history).
+        """
+        (U, V, W), raw_diag = self.stencil.turbulence_with_diagnostics(
+            float(ae), int(seed), parallel
+        )
+        x, y, z = self.get_axes()
+        diagnostics = TurbulenceDiagnostics.model_validate(raw_diag)
+
+        return Windfield(U, V, W, x, y, z), diagnostics
 
 
 class StencilSpec(BaseModel, extra="allow"):
@@ -269,7 +282,7 @@ class ConstraintSpec(BaseModel, extra="allow"):
     for it, which reduces the error at a cost of one correction per pass. 0 is plain
     interpolation. Constraints on grid nodes are exact and ignore this setting. Dense
     sets of constraints between grid nodes (spacing below the length scale) converge
-    slowly or not at all; check `StencilInstance.constraint_errors`."""
+    slowly or not at all; check `StencilInstance.turbulence_with_diagnostics`."""
 
     @model_validator(mode="after")
     def validate_spec(self) -> ConstraintSpec:
@@ -424,3 +437,14 @@ class TurbulenceSpec(BaseModel, extra="allow"):
             .velocity_offset(self.u_offset)
         )
         wf.write(self.output, format=self.format)
+
+    def generate_and_save_with_diagnostics(
+        self, stencil: StencilInstance, parallel: bool = True
+    ) -> TurbulenceDiagnostics:
+        wf, diagnostics = stencil.turbulence_with_diagnostics(
+            self.ae, self.seed, parallel=parallel
+        )
+        wf.translate(self.y_offset, self.z_offset).velocity_offset(self.u_offset).write(
+            self.output, format=self.format
+        )
+        return diagnostics

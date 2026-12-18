@@ -66,12 +66,12 @@ def main() -> None:
 
     print(f"Building the constrained stencil for {len(constraints)} LOS gates...")
     stencil = Stencil(**MANN_PARAMS).constrain(constraints).build()
-    wind = stencil.turbulence(AE, SEED)
+    wind, diagnostics = stencil.turbulence_with_diagnostics(AE, SEED)
 
-    # constraint_errors = measured - simulated fluctuation at every gate.
-    errors = stencil.constraint_errors(AE, SEED)
+    # diagnostics.constraints.errors = measured - simulated fluctuation at every gate.
+    errors = diagnostics.constraints.errors
     simulated = los - errors
-    rmse = np.sqrt(np.mean(errors**2))
+    rmse = diagnostics.constraints.rmse
     print(f"LOS fit at the gates: RMSE {rmse:.1e} m/s")
 
     iz = np.argmin(np.abs(wind.z - np.median(positions[:, 2])))

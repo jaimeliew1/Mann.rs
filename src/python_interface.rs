@@ -2,6 +2,7 @@
 //! are not snake_case (`L`, `Nx`, `K`), so naming lints are off for this module.
 #![allow(non_snake_case)]
 
+use crate::diagnostics::{BuildDiagnostics, TurbulenceDiagnostics};
 use crate::numerics;
 use crate::stencil;
 use crate::tensors::*;
@@ -12,6 +13,7 @@ use numpy::{
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use pyo3::types::PyDict;
 
 type Fields<'py> = (
     Bound<'py, PyArray3<f32>>,
@@ -96,6 +98,127 @@ fn stencil_config(
     }
 }
 
+fn build_diagnostics_to_py<'py>(
+    py: Python<'py>,
+    diag: &BuildDiagnostics,
+) -> PyResult<Bound<'py, PyDict>> {
+    let timings = PyDict::new(py);
+    timings.set_item("total_s", diag.timings.total_s)?;
+    timings.set_item("spectral_stencil_s", diag.timings.spectral_stencil_s)?;
+    timings.set_item("retained_spectrum_s", diag.timings.retained_spectrum_s)?;
+    timings.set_item("phases_s", diag.timings.phases_s)?;
+    timings.set_item("lag_tables_s", diag.timings.lag_tables_s)?;
+    timings.set_item("matrix_assembly_s", diag.timings.matrix_assembly_s)?;
+    timings.set_item("factorization_s", diag.timings.factorization_s)?;
+
+    let constraints = match &diag.constraints {
+        Some(c) => {
+            let d = PyDict::new(py);
+            d.set_item("n_observations", c.n_observations)?;
+            d.set_item("n_on_grid", c.n_on_grid)?;
+            d.set_item("n_off_grid", c.n_off_grid)?;
+            d.set_item("n_snapped", c.n_snapped)?;
+            d.set_item("max_snap_distance_grid", c.max_snap_distance_grid)?;
+            d.set_item("n_direct", c.n_direct)?;
+            d.set_item("n_fft", c.n_fft)?;
+            d.set_item("use_fft", c.use_fft)?;
+            d.set_item(
+                "retained_spectrum_shape",
+                (
+                    c.retained_spectrum_shape[0],
+                    c.retained_spectrum_shape[1],
+                    c.retained_spectrum_shape[2],
+                ),
+            )?;
+            d.set_item("spectral_compression_target", c.spectral_compression_target)?;
+            d.set_item("spectral_compression", c.spectral_compression)?;
+            d.set_item("refinement_iterations", c.refinement_iterations)?;
+            Some(d)
+        }
+        None => None,
+    };
+
+    let out = PyDict::new(py);
+    out.set_item("L", diag.length_scale)?;
+    out.set_item("gamma", diag.gamma)?;
+    out.set_item("sinc_thres", diag.sinc_threshold)?;
+    out.set_item(
+        "grid_shape",
+        (diag.grid_shape[0], diag.grid_shape[1], diag.grid_shape[2]),
+    )?;
+    out.set_item(
+        "extended_shape",
+        (
+            diag.extended_shape[0],
+            diag.extended_shape[1],
+            diag.extended_shape[2],
+        ),
+    )?;
+    out.set_item(
+        "box_lengths",
+        (
+            diag.box_lengths[0],
+            diag.box_lengths[1],
+            diag.box_lengths[2],
+        ),
+    )?;
+    out.set_item(
+        "spacing",
+        (diag.spacing[0], diag.spacing[1], diag.spacing[2]),
+    )?;
+    out.set_item(
+        "aperiodic_axes",
+        (
+            diag.aperiodic_axes[0],
+            diag.aperiodic_axes[1],
+            diag.aperiodic_axes[2],
+        ),
+    )?;
+    out.set_item("parallel", diag.parallel)?;
+    out.set_item("constrained", diag.constrained)?;
+    out.set_item("total_spectral_modes", diag.total_spectral_modes)?;
+    out.set_item("sinc_corrected_modes", diag.sinc_corrected_modes)?;
+    out.set_item("timings", timings)?;
+    out.set_item("constraints", constraints)?;
+    Ok(out)
+}
+
+fn turbulence_diagnostics_to_py<'py>(
+    py: Python<'py>,
+    diag: TurbulenceDiagnostics,
+) -> PyResult<Bound<'py, PyDict>> {
+    let timings = PyDict::new(py);
+    timings.set_item("total_s", diag.timings.total_s)?;
+    timings.set_item("spectral_generation_s", diag.timings.spectral_generation_s)?;
+    timings.set_item("residual_s", diag.timings.residual_s)?;
+    timings.set_item("solve_s", diag.timings.solve_s)?;
+    timings.set_item("inverse_fft_s", diag.timings.inverse_fft_s)?;
+
+    let constraints = match diag.constraints {
+        Some(c) => {
+            let d = PyDict::new(py);
+            d.set_item("refinement_iterations_used", c.refinement_iterations_used)?;
+            d.set_item("stopped_early", c.stopped_early)?;
+            d.set_item("initial_max_abs_error", c.initial_max_abs_error)?;
+            d.set_item("max_abs_error", c.max_abs_error)?;
+            d.set_item("rmse", c.rmse)?;
+            d.set_item("error_history", c.error_history)?;
+            d.set_item("errors", PyArray1::from_vec(py, c.errors))?;
+            Some(d)
+        }
+        None => None,
+    };
+
+    let out = PyDict::new(py);
+    out.set_item("ae", diag.ae)?;
+    out.set_item("seed", diag.seed)?;
+    out.set_item("parallel", diag.parallel)?;
+    out.set_item("constrained", diag.constrained)?;
+    out.set_item("timings", timings)?;
+    out.set_item("constraints", constraints)?;
+    Ok(out)
+}
+
 #[pyclass]
 struct RustStencil {
     stencil: Stencil,
@@ -170,6 +293,24 @@ impl RustStencil {
         let (U_f, V_f, W_f) = self.stencil.generate_turbulence(ae, seed, parallel.into());
 
         (U_f.to_pyarray(py), V_f.to_pyarray(py), W_f.to_pyarray(py))
+    }
+
+    fn turbulence_with_diagnostics<'py>(
+        &self,
+        py: Python<'py>,
+        ae: f32,
+        seed: u64,
+        parallel: bool,
+    ) -> PyResult<(Fields<'py>, Bound<'py, PyDict>)> {
+        let ((U_f, V_f, W_f), diag) =
+            self.stencil
+                .generate_turbulence_with_diagnostics(ae, seed, parallel.into());
+        let fields = (U_f.to_pyarray(py), V_f.to_pyarray(py), W_f.to_pyarray(py));
+        Ok((fields, turbulence_diagnostics_to_py(py, diag)?))
+    }
+
+    fn build_diagnostics<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        build_diagnostics_to_py(py, self.stencil.build_diagnostics())
     }
 
     fn get_axes<'py>(&self, py: Python<'py>) -> Axes<'py> {
@@ -285,17 +426,22 @@ impl RustConstrainedStencil {
         (U.to_pyarray(py), V.to_pyarray(py), W.to_pyarray(py))
     }
 
-    fn constraint_errors<'py>(
+    fn turbulence_with_diagnostics<'py>(
         &self,
         py: Python<'py>,
         ae: f32,
         seed: u64,
         parallel: bool,
-    ) -> Bound<'py, PyArray1<f64>> {
-        PyArray1::from_vec(
-            py,
-            self.stencil.constraint_errors(ae, seed, parallel.into()),
-        )
+    ) -> PyResult<(Fields<'py>, Bound<'py, PyDict>)> {
+        let ((U, V, W), diag) =
+            self.stencil
+                .generate_turbulence_with_diagnostics(ae, seed, parallel.into());
+        let fields = (U.to_pyarray(py), V.to_pyarray(py), W.to_pyarray(py));
+        Ok((fields, turbulence_diagnostics_to_py(py, diag)?))
+    }
+
+    fn build_diagnostics<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        build_diagnostics_to_py(py, self.stencil.build_diagnostics())
     }
 
     fn get_axes<'py>(&self, py: Python<'py>) -> Axes<'py> {

@@ -16,6 +16,7 @@ use crate::constraints::Constraint;
 use crate::fft::{irfft3d, Execution};
 use crate::spectral_support::{kernel_index, Mode, RetainedSpectrum};
 use crate::stencil::StencilConfig;
+use std::time::Instant;
 
 /// Positions within this many grid spacings of a grid node are snapped to it.
 const ALIGNMENT_TOLERANCE: f64 = 1e-4;
@@ -25,6 +26,9 @@ const ALIGNMENT_TOLERANCE: f64 = 1e-4;
 pub(crate) struct Observation {
     pub grid_position: [f64; 3],
     pub aligned: Option<[usize; 3]>,
+    /// Euclidean distance (in grid spacings) moved when snapped to an aligned
+    /// grid node; `0.0` for exact grid nodes and off-grid observations.
+    pub snap_distance_grid: f64,
     pub direction: [f64; 3],
     pub value: f64,
 }
@@ -56,6 +60,7 @@ pub(crate) fn observations(
             let mut grid_position = [0.0; 3];
             let mut grid_index = [0; 3];
             let mut aligned = true;
+            let mut snap_dist_sq = 0.0_f64;
             for (axis, (name, x)) in ["x", "y", "z"].iter().zip(c.position).enumerate() {
                 let max = (box_size[axis] - 1) as f64;
                 let mut u = x as f64 / dx[axis] as f64;
@@ -65,8 +70,10 @@ pub(crate) fn observations(
                         max as f32 * dx[axis]
                     ));
                 }
-                if (u - u.round()).abs() <= ALIGNMENT_TOLERANCE {
+                let delta = (u - u.round()).abs();
+                if delta <= ALIGNMENT_TOLERANCE {
                     u = u.round();
+                    snap_dist_sq += delta * delta;
                 } else {
                     aligned = false;
                 }
@@ -76,6 +83,7 @@ pub(crate) fn observations(
             Ok(Observation {
                 grid_position,
                 aligned: aligned.then_some(grid_index),
+                snap_distance_grid: if aligned { snap_dist_sq.sqrt() } else { 0.0 },
                 direction: c.direction.map(|v| v as f64 / norm),
                 value: c.value as f64 / norm,
             })
@@ -319,10 +327,21 @@ pub(crate) struct Factorization {
     n: usize,
 }
 
+/// Timing stats returned alongside a [`Factorization`].
+pub(crate) struct FactorizationStats {
+    pub matrix_assembly_s: f64,
+    pub factorization_s: f64,
+}
+
 impl Factorization {
-    /// Assembles and factorizes `A` with dense Cholesky.
-    pub(crate) fn new(evaluator: &PairEvaluator, execution: Execution) -> Result<Self, String> {
+    /// Assembles and factorizes `A` with dense Cholesky, returning assembly and
+    /// factorization timings alongside the factorization.
+    pub(crate) fn new(
+        evaluator: &PairEvaluator,
+        execution: Execution,
+    ) -> Result<(Self, FactorizationStats), String> {
         let n = evaluator.observations.len();
+        let t_assemble = Instant::now();
         let mut factor = vec![0.0; n * n];
         // The upper triangle of the row-major matrix is the lower
         // triangle of the same symmetric matrix in column-major order.
@@ -331,7 +350,9 @@ impl Factorization {
             Execution::Serial => factor.chunks_mut(n).enumerate().for_each(fill),
             Execution::Parallel => factor.par_chunks_mut(n).enumerate().for_each(fill),
         }
+        let matrix_assembly_s = t_assemble.elapsed().as_secs_f64();
 
+        let t_factor = Instant::now();
         let diagonal: Vec<f64> = (0..n).map(|i| factor[i * n + i]).collect();
         let par = execution.faer();
         let mut buffer =
@@ -362,7 +383,14 @@ impl Factorization {
                  (try a lower spectral_compression_target)"
             ));
         }
-        Ok(Factorization { factor, n })
+        let factorization_s = t_factor.elapsed().as_secs_f64();
+        Ok((
+            Factorization { factor, n },
+            FactorizationStats {
+                matrix_assembly_s,
+                factorization_s,
+            },
+        ))
     }
 
     pub(crate) fn solve(&self, rhs: &[f64], execution: Execution) -> Vec<f64> {

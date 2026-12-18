@@ -8,16 +8,50 @@
         - from_toml
         - constrain
         - build
+        - build_with_diagnostics
 
 
 ::: mannrs.Stencil.StencilInstance
     options:
       members:
         - turbulence
-        - constraint_errors
+        - turbulence_with_diagnostics
         - get_axes
         - spectral_compression
         - stencil_time
+      show_root_heading: true
+      heading_level: 3
+
+
+## Diagnostics
+
+::: mannrs.Diagnostics.BuildDiagnostics
+    options:
+      show_root_heading: true
+      heading_level: 3
+
+::: mannrs.Diagnostics.BuildTimings
+    options:
+      show_root_heading: true
+      heading_level: 3
+
+::: mannrs.Diagnostics.ConstraintBuildDiagnostics
+    options:
+      show_root_heading: true
+      heading_level: 3
+
+::: mannrs.Diagnostics.TurbulenceDiagnostics
+    options:
+      show_root_heading: true
+      heading_level: 3
+
+::: mannrs.Diagnostics.TurbulenceTimings
+    options:
+      show_root_heading: true
+      heading_level: 3
+
+::: mannrs.Diagnostics.ConstraintTurbulenceDiagnostics
+    options:
       show_root_heading: true
       heading_level: 3
 

@@ -1,11 +1,16 @@
 //! The stencil configuration and the precomputed spectral stencil.
 
+use crate::diagnostics::{
+    BuildDiagnostics, BuildTimings, TurbulenceDiagnostics, TurbulenceTimings,
+};
 use crate::fft::{irfft3d, Execution};
 use crate::generation::{generate_velocity_fields, generate_velocity_spectra};
 use crate::spectral_impulse::SpectralImpulseResponse;
 use crate::tensors::{MannTensor, SincCorrectedMannTensor, SpectralTensor};
 use num::complex::Complex32;
 use std::f32::consts::PI;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Instant;
 
 use ndarray::parallel::prelude::*;
 use ndarray::prelude::*;
@@ -146,6 +151,7 @@ impl StencilConfig {
 pub struct Stencil {
     config: StencilConfig,
     spectral_stencil: Array5<f32>,
+    build_diagnostics: BuildDiagnostics,
 }
 
 impl Stencil {
@@ -157,16 +163,61 @@ impl Stencil {
         sinc_threshold: f32,
         execution: Execution,
     ) -> Result<Self, String> {
+        Self::try_new_with_diagnostics(config, sinc_threshold, execution).map(|(s, _)| s)
+    }
+
+    /// Builds the stencil and returns build diagnostics alongside it.
+    pub fn try_new_with_diagnostics(
+        config: StencilConfig,
+        sinc_threshold: f32,
+        execution: Execution,
+    ) -> Result<(Self, BuildDiagnostics), String> {
+        let t_total = Instant::now();
         config.validate()?;
-        let spectral_stencil = build_spectral_stencil(&config, sinc_threshold, execution);
-        Ok(Stencil {
+        let t_stencil = Instant::now();
+        let (spectral_stencil, total_spectral_modes, sinc_corrected_modes) =
+            build_spectral_stencil(&config, sinc_threshold, execution);
+        let spectral_stencil_s = t_stencil.elapsed().as_secs_f64();
+        let total_s = t_total.elapsed().as_secs_f64();
+
+        let diagnostics = BuildDiagnostics {
+            length_scale: config.length_scale,
+            gamma: config.gamma,
+            sinc_threshold,
+            grid_shape: config.grid_shape,
+            extended_shape: config.extended_shape(),
+            box_lengths: config.box_lengths,
+            spacing: config.spacing(),
+            aperiodic_axes: config.aperiodic_axes,
+            parallel: matches!(execution, Execution::Parallel),
+            constrained: false,
+            total_spectral_modes,
+            sinc_corrected_modes,
+            timings: BuildTimings {
+                total_s,
+                spectral_stencil_s,
+                retained_spectrum_s: None,
+                phases_s: None,
+                lag_tables_s: None,
+                matrix_assembly_s: None,
+                factorization_s: None,
+            },
+            constraints: None,
+        };
+        let stencil = Stencil {
             config,
             spectral_stencil,
-        })
+            build_diagnostics: diagnostics.clone(),
+        };
+        Ok((stencil, diagnostics))
     }
 
     pub fn config(&self) -> &StencilConfig {
         &self.config
+    }
+
+    pub fn build_diagnostics(&self) -> &BuildDiagnostics {
+        &self.build_diagnostics
     }
 
     /// Generates the three velocity components on the box grid.
@@ -186,6 +237,54 @@ impl Stencil {
         )
         .map(|field| field.slice(s![..nx, ..ny, ..nz]).to_owned());
         (u, v, w)
+    }
+
+    /// Generates the three velocity components on the box grid alongside
+    /// generation diagnostics.
+    pub fn generate_turbulence_with_diagnostics(
+        &self,
+        ae: f32,
+        seed: u64,
+        execution: Execution,
+    ) -> (VelocityComponents<f32>, TurbulenceDiagnostics) {
+        let t_total = Instant::now();
+        let [nx, ny, nz] = self.config.grid_shape;
+
+        let t_spec = Instant::now();
+        let spectra = generate_velocity_spectra(
+            &self.spectral_stencil.view(),
+            ae,
+            seed,
+            &self.config,
+            execution,
+        );
+        let spectral_generation_s = t_spec.elapsed().as_secs_f64();
+
+        let t_fft = Instant::now();
+        let [u, v, w] = spectra.map(|mut spectrum| {
+            execution
+                .irfft3d(&mut spectrum)
+                .slice(s![..nx, ..ny, ..nz])
+                .to_owned()
+        });
+        let inverse_fft_s = t_fft.elapsed().as_secs_f64();
+        let total_s = t_total.elapsed().as_secs_f64();
+
+        let diagnostics = TurbulenceDiagnostics {
+            ae,
+            seed,
+            parallel: matches!(execution, Execution::Parallel),
+            constrained: false,
+            timings: TurbulenceTimings {
+                total_s,
+                spectral_generation_s,
+                residual_s: None,
+                solve_s: None,
+                inverse_fft_s,
+            },
+            constraints: None,
+        };
+        ((u, v, w), diagnostics)
     }
 
     /// Generates the half spectra of the velocity components on the extended
@@ -395,28 +494,32 @@ fn fill_stencil<F>(
 }
 
 /// The stencil of tensor decompositions on the extended grid. Wavenumbers with
-/// `|K|^2 < sinc_threshold / L` use the sinc-corrected tensor.
+/// `|K|^2 < sinc_threshold / L` use the sinc-corrected tensor. Also returns
+/// `(total_modes, sinc_corrected_modes)`.
 fn build_spectral_stencil(
     config: &StencilConfig,
     sinc_threshold: f32,
     execution: Execution,
-) -> Array5<f32> {
+) -> (Array5<f32>, usize, usize) {
     let [nx, ny, nz] = config.extended_shape();
     let [lx, ly, lz] = config.extended_lengths();
+    let nzh = nz / 2 + 1;
 
-    let mut stencil: Array5<f32> = Array5::zeros((nx, ny, nz / 2 + 1, 3, 3));
+    let mut stencil: Array5<f32> = Array5::zeros((nx, ny, nzh, 3, 3));
     let (kx, ky, kz) = freq_components([lx, ly, lz], [nx, ny, nz]);
     let sinc_tensor =
         SincCorrectedMannTensor::new(1.0, config.length_scale, config.gamma, ly, lz, 1.0, 2);
     let mann_tensor = MannTensor::new(1.0, config.length_scale, config.gamma);
+    let sinc_count = AtomicUsize::new(0);
 
     fill_stencil(&mut stencil, (&kx, &ky, &kz), execution, |k| {
         let norm = k.iter().fold(0.0, |acc, &x| acc + x * x);
         if norm < sinc_threshold / config.length_scale {
+            sinc_count.fetch_add(1, Ordering::Relaxed);
             sinc_tensor.decomp(k)
         } else {
             mann_tensor.decomp(k)
         }
     });
-    stencil
+    (stencil, nx * ny * nzh, sinc_count.into_inner())
 }
