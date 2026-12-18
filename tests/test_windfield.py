@@ -1,5 +1,5 @@
 from mannrs import Stencil
-from pytest import fixture
+from pytest import fixture, mark, raises
 import numpy as np
 import struct
 import netCDF4
@@ -153,6 +153,30 @@ def test_write_netcdf(wind_field, tmp_path):
         assert nc.dimensions["y"].size == params["Ny"]
         assert nc.dimensions["z"].size == params["Nz"]
 
+        # No ambient wind speed was given, so there is no time axis.
+        assert "time" not in nc.variables
+
+
+def test_netcdf_time_axis_is_distance_over_wind_speed(wind_field, tmp_path):
+    """The time axis assumes frozen turbulence: time = x / Uamb."""
+    output_file = tmp_path / "test_field_time.nc"
+
+    wind_field.to_netCDF(output_file, Uamb=8.0)
+
+    with netCDF4.Dataset(output_file, "r") as nc:
+        assert nc.dimensions["time"].size == params["Nx"]
+        assert np.allclose(nc.variables["time"][:], wind_field.x / 8.0)
+
+
+@mark.parametrize("Uamb", [0.0, -3.0, float("nan"), float("inf")])
+def test_netcdf_rejects_invalid_wind_speed(wind_field, tmp_path, Uamb):
+    output_file = tmp_path / "invalid.nc"
+
+    with raises(ValueError, match="Uamb"):
+        wind_field.to_netCDF(output_file, Uamb=Uamb)
+
+    assert not output_file.exists()
+
 
 def test_write_hawc2(wind_field, tmp_path):
     """Test writing wind field in HAWC2 format."""
@@ -190,12 +214,30 @@ def test_write_hawc2(wind_field, tmp_path):
     assert np.allclose(w_reshaped, wind_field.W, rtol=1e-6)
 
 
+def test_alaskawind_requires_wind_speed(wind_field, tmp_path):
+    output_file = tmp_path / "missing.wnd"
+
+    with raises(ValueError, match="Uamb"):
+        wind_field.write(output_file, format="alaskaWind")
+
+    assert not list(tmp_path.glob("missing*"))
+
+
+def test_write_netcdf_with_wind_speed_adds_time(wind_field, tmp_path):
+    output_file = tmp_path / "with_time.nc"
+
+    wind_field.write(output_file, format="netCDF", Uamb=5.0)
+
+    with netCDF4.Dataset(output_file, "r") as nc:
+        assert np.allclose(nc.variables["time"][:], wind_field.x / 5.0)
+
+
 def test_write_alaskawind(wind_field, tmp_path):
     """Test writing wind field in AlaskaWind format."""
     output_file = tmp_path / "test_field.wnd"
 
     # Write the wind field (creates _u, _v, _w files)
-    wind_field.write(output_file, format="alaskaWind")
+    wind_field.write(output_file, format="alaskaWind", Uamb=8.0)
 
     # Check that all three component files exist
     u_file = tmp_path / "test_field_u.wnd"
@@ -218,6 +260,11 @@ def test_write_alaskawind(wind_field, tmp_path):
         assert Ny == params["Ny"]
         assert Nz == params["Nz"]
         assert Nx == params["Nx"]
+
+        # The time step is the x spacing over the wind speed (frozen turbulence).
+        dx = wind_field.x[1] - wind_field.x[0]
+        assert np.isclose(dt, dx / 8.0)
+        assert Uamb == 8.0
 
         # Read velocity data
         data_size = Ny * Nz * Nx

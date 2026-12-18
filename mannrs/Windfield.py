@@ -1,7 +1,7 @@
 from __future__ import annotations
 from pathlib import Path
 from dataclasses import dataclass
-from typing import Literal, Union
+from typing import Literal, Optional, Union
 
 import numpy as np
 import netCDF4
@@ -106,6 +106,7 @@ class Windfield:
         self,
         filename: Union[str, Path],
         format: Literal["npz", "netCDF", "HAWC2", "alaskaWind"] = "npz",
+        Uamb: Optional[float] = None,
     ) -> None:
         """
         Write the turbulence field to disk in one of several supported formats.
@@ -120,18 +121,24 @@ class Windfield:
 
             - "npz"    : NumPy archive.
 
-            - "netCDF" : NetCDF format.
+            - "netCDF" : NetCDF format. Includes a time axis if `Uamb` is given.
 
             - "HAWC2"  : Three component files suitable for HAWC2.
 
-            - "alaskaWind" : Binary format for Alaska wind field files.
-
+            - "alaskaWind" : Binary format for Alaska wind field files. Requires
+              `Uamb`.
+        Uamb : float, optional
+            Ambient wind speed in m/s, used to convert the x-axis to time
+            (``time = x / Uamb``) assuming frozen turbulence. Required for
+            "alaskaWind", optional for "netCDF" and ignored by the other formats.
 
         Notes
         -----
         - In "HAWC2" mode, three separate files are created for the velocity
           components (u, v, w) with suffixes appended to the given filename stem.
         """
+        if format == "alaskaWind" and Uamb is None:
+            raise ValueError('format "alaskaWind" requires the wind speed Uamb')
 
         # Create directory if it does not exist
         Path(filename).parent.mkdir(parents=True, exist_ok=True)
@@ -139,7 +146,7 @@ class Windfield:
         if format == "npz":
             self.to_npz(filename)
         elif format == "netCDF":
-            self.to_netCDF(filename, Uamb=0.0)
+            self.to_netCDF(filename, Uamb=Uamb)
         elif format == "HAWC2":
             filename = Path(filename)
             _stem = filename.stem
@@ -155,7 +162,7 @@ class Windfield:
                 filename.with_stem(_stem + "_u"),
                 filename.with_stem(_stem + "_v"),
                 filename.with_stem(_stem + "_w"),
-                Uamb=0.0,
+                Uamb=Uamb,
             )
 
     def to_HAWC2(
@@ -197,36 +204,39 @@ class Windfield:
             z=self.z,
         )
 
-    def to_netCDF(self, fn: Union[str, Path], Uamb: float) -> None:
+    def to_netCDF(self, fn: Union[str, Path], Uamb: Optional[float] = None) -> None:
         """
         Export the wind field to a NetCDF file.
 
         This method writes the 3D velocity components (U, V, W) and spatial coordinates
-        (x, y, z) to a NetCDF file. The time dimension is derived from the x-coordinate
-        and the ambient wind speed `Uamb`.
+        (x, y, z) to a NetCDF file. If an ambient wind speed `Uamb` is given, a time
+        axis is added by assuming frozen turbulence, ``time = x / Uamb``.
 
         Parameters
         ----------
         fn : str or Path
             Path to the output NetCDF file.
-        Uamb : float
-            Ambient wind speed used to convert x-coordinates to time.
+        Uamb : float, optional
+            Ambient wind speed in m/s used to convert x-coordinates to time. Must be
+            positive. If omitted, no time dimension or variable is written.
 
-        - The NetCDF file will contain dimensions: time, x, y, z and variables: u, v, w, x, y, z, time.
+        Notes
+        -----
+        The NetCDF file contains the dimensions x, y, z and the variables
+        u, v, w, x, y, z. With `Uamb`, it also contains the dimension and variable
+        time.
         """
+        if Uamb is not None:
+            _check_wind_speed(Uamb)
 
         ncfile = netCDF4.Dataset(fn, "w", format="NETCDF4")
 
-        t = self.x * Uamb
-
         # Define dimensions
-        ncfile.createDimension("time", len(t))
         ncfile.createDimension("x", len(self.x))
         ncfile.createDimension("y", len(self.y))
         ncfile.createDimension("z", len(self.z))
 
         # Define variables
-        nc_t = ncfile.createVariable("time", np.float64, ("time",))
         nc_x = ncfile.createVariable("x", np.float64, ("x",))
         nc_y = ncfile.createVariable("y", np.float64, ("y",))
         nc_z = ncfile.createVariable("z", np.float64, ("z",))
@@ -235,7 +245,12 @@ class Windfield:
         nc_v = ncfile.createVariable("v", np.float64, ("x", "y", "z"))
         nc_w = ncfile.createVariable("w", np.float64, ("x", "y", "z"))
 
-        nc_t[:] = t
+        if Uamb is not None:
+            t = self.x / Uamb
+            ncfile.createDimension("time", len(t))
+            nc_t = ncfile.createVariable("time", np.float64, ("time",))
+            nc_t[:] = t
+
         nc_x[:] = self.x
         nc_y[:] = self.y
         nc_z[:] = self.z
@@ -253,9 +268,26 @@ class Windfield:
         fn_w: Union[str, Path],
         Uamb: float,
     ) -> None:
+        """
+        Export the wind field to three Alaska wind field binary files.
+
+        Parameters
+        ----------
+        fn_u, fn_v, fn_w : str or Path
+            Output files for the U, V and W components.
+        Uamb : float
+            Ambient wind speed in m/s. The time step is the x spacing divided by
+            `Uamb` (frozen turbulence). Must be positive.
+        """
+        _check_wind_speed(Uamb)
         to_wnd_single(self.U, self.x, self.y, self.z, fn_u, Uamb)
         to_wnd_single(self.V, self.x, self.y, self.z, fn_v, Uamb)
         to_wnd_single(self.W, self.x, self.y, self.z, fn_w, Uamb)
+
+
+def _check_wind_speed(Uamb: float) -> None:
+    if not (np.isfinite(Uamb) and Uamb > 0):
+        raise ValueError("Uamb must be a positive, finite wind speed")
 
 
 def to_wnd_single(
@@ -281,7 +313,7 @@ def to_wnd_single(
     fn : Path
         Path to the output binary file.
     Uamb : float
-        Ambient wind speed used to compute time step from spatial coordinates.
+        Ambient wind speed used to compute the time step, ``dt = dx / Uamb``.
 
     Notes
     -----
@@ -292,7 +324,7 @@ def to_wnd_single(
     Nx = len(x)
     Ny = len(y)
     Nz = len(z)
-    dt = Uamb * (x[-1] - x[0]) / (Nx - 1)
+    dt = (x[-1] - x[0]) / (Nx - 1) / Uamb
     dy = (y[-1] - y[0]) / (Ny - 1)
     dz = (z[-1] - z[0]) / (Nz - 1)
     
