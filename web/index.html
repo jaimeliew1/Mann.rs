@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Mann.rs — Browser Turbulence Generator (WASM)</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <header>
+      <div>
+        <h1>Mann.rs <span class="subtitle">Mann Turbulence Box Generator in WebAssembly</span></h1>
+      </div>
+      <div id="statusPill" class="status-pill">Initializing…</div>
+    </header>
+
+    <div class="layout">
+      <aside class="sidebar">
+        <div class="tabs" role="tablist">
+          <button class="tab-btn active" data-mode="unconstrained">Unconstrained</button>
+          <button class="tab-btn" data-mode="points">Constrained</button>
+          <button class="tab-btn" data-mode="image">Image Constraint</button>
+        </div>
+
+        <section class="card">
+          <h2>Mann Parameters</h2>
+          <div class="grid-2">
+            <label class="field">Length scale L [m]
+              <input id="paramL" type="number" step="1" min="1" value="30" />
+            </label>
+            <label class="field">Shear &Gamma;
+              <input id="paramGamma" type="number" step="0.1" min="0" value="3.9" />
+            </label>
+            <label class="field">&alpha;&epsilon;<sup>2/3</sup>
+              <input id="paramAe" type="number" step="0.01" min="0.001" value="0.05" />
+            </label>
+            <label class="field">Seed
+              <input id="paramSeed" type="number" step="1" min="0" value="1234" />
+            </label>
+            <label class="field" title="Mann (1998) low-wavenumber sinc correction threshold (0 disables)">Sinc threshold
+              <input id="paramSinc" type="number" step="0.5" min="0" value="3.0" />
+            </label>
+          </div>
+        </section>
+
+        <section class="card">
+          <h2>Box &amp; Grid</h2>
+          <div class="actions" style="margin-bottom:8px;">
+            <button id="presetPreviewBtn" class="secondary small" type="button" style="flex:1;">Preview (64×32×32)</button>
+            <button id="presetFullBtn" class="secondary small" type="button" style="flex:1;">Full Size (4096×32×32)</button>
+          </div>
+          <div class="grid-3">
+            <label class="field">Lx [m]
+              <input id="paramLx" type="number" step="10" min="1" value="6000" />
+            </label>
+            <label class="field">Ly [m]
+              <input id="paramLy" type="number" step="10" min="1" value="160" />
+            </label>
+            <label class="field">Lz [m]
+              <input id="paramLz" type="number" step="10" min="1" value="160" />
+            </label>
+            <label class="field">Nx
+              <input id="paramNx" type="number" step="2" min="4" max="16384" value="4096" list="nxPresets" />
+              <datalist id="nxPresets">
+                <option value="32"></option>
+                <option value="64"></option>
+                <option value="128"></option>
+                <option value="256"></option>
+                <option value="512"></option>
+                <option value="1024"></option>
+                <option value="2048"></option>
+                <option value="4096"></option>
+                <option value="8192"></option>
+              </datalist>
+            </label>
+            <label class="field">Ny
+              <input id="paramNy" type="number" step="2" min="4" max="256" value="32" list="nyzPresets" />
+            </label>
+            <label class="field">Nz
+              <input id="paramNz" type="number" step="2" min="4" max="256" value="32" list="nyzPresets" />
+              <datalist id="nyzPresets">
+                <option value="16"></option>
+                <option value="32"></option>
+                <option value="48"></option>
+                <option value="64"></option>
+                <option value="128"></option>
+              </datalist>
+            </label>
+          </div>
+          <div class="checkbox-row">
+            <span>Aperiodic:</span>
+            <label><input id="apX" type="checkbox" /> x</label>
+            <label><input id="apY" type="checkbox" checked /> y</label>
+            <label><input id="apZ" type="checkbox" checked /> z</label>
+          </div>
+        </section>
+
+        <section id="imageCard" class="card hidden">
+          <h2>Image Constraint Plane</h2>
+          <div id="dropzone" class="dropzone">
+            Drop an image here or click to upload
+            <input id="imageInput" type="file" accept="image/*" class="hidden" />
+          </div>
+          <div class="image-preview-row">
+            <canvas id="imagePreviewCanvas" width="32" height="32"></canvas>
+            <div style="flex:1; display:flex; flex-direction:column; gap:6px;">
+              <button id="useMonaBtn" class="secondary small" type="button">Use Mona Lisa sample</button>
+              <span id="imageMeta" class="note" style="margin:0;">32 × 32 = 1024 constraints</span>
+            </div>
+          </div>
+          <div class="grid-3" style="margin-top:10px;">
+            <label class="field">Plane x [m]
+              <input id="imagePlaneX" type="number" step="10" value="3000" />
+            </label>
+            <label class="field">Intensity [m/s]
+              <input id="imageIntensity" type="number" step="0.5" min="0.1" value="5.0" />
+            </label>
+            <label class="field">Component
+              <select id="imageComponent">
+                <option value="0" selected>U</option>
+                <option value="1">V</option>
+                <option value="2">W</option>
+              </select>
+            </label>
+          </div>
+          <p class="note">Tip: 32×32 runs in &lt;1s; 64×64 (4096 constraints) takes several seconds for Cholesky.</p>
+        </section>
+
+        <section id="pointsCard" class="card hidden">
+          <h2>Constraints</h2>
+          <div class="point-header">
+            <span>x [m]</span><span>y [m]</span><span>z [m]</span><span>Comp</span><span>Val</span><span></span>
+          </div>
+          <div id="pointsList" class="points-list"></div>
+          <div class="actions">
+            <button id="addPointBtn" class="secondary small" type="button">+ Add Point</button>
+            <button id="presetPointsBtn" class="secondary small" type="button">Load Shear Preset</button>
+          </div>
+        </section>
+
+        <div class="actions">
+          <button id="generateBtn" class="primary" type="button">Generate Box</button>
+          <button id="newSeedBtn" class="secondary" type="button" title="Generate a new random seed (reuses stencil &amp; factorization)">🎲 Seed</button>
+        </div>
+      </aside>
+
+      <main class="main">
+        <div class="toolbar">
+          <div class="group">
+            <span>Component:</span>
+            <select id="viewComponent">
+              <option value="u" selected>U (streamwise)</option>
+              <option value="v">V (lateral)</option>
+              <option value="w">W (vertical)</option>
+            </select>
+          </div>
+          <div class="group">
+            <span>Plane:</span>
+            <select id="viewPlane">
+              <option value="yz" selected>y–z (constant x)</option>
+              <option value="xz">x–z (constant y)</option>
+              <option value="xy">x–y (constant z)</option>
+            </select>
+          </div>
+          <div class="group">
+            <span>Colormap:</span>
+            <select id="viewColormap">
+              <option value="rdbu" selected>RdBu (diverging)</option>
+              <option value="gray">Grayscale</option>
+              <option value="viridis">Viridis</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="viewer-wrap">
+          <div class="canvas-stage">
+            <canvas id="sliceCanvas" width="32" height="32"></canvas>
+            <div class="slice-controls">
+              <button id="playBtn" class="secondary small" type="button">▶ Play</button>
+              <input id="sliceSlider" type="range" min="0" max="63" value="32" />
+              <span id="sliceLabel" class="slice-label">x = 500 m (32/63)</span>
+            </div>
+            <div id="hoverReadout" class="hover-readout">Hover over the slice to inspect (U, V, W).</div>
+          </div>
+          <div class="colorbar-wrap">
+            <span id="cbMax">+0.0</span>
+            <canvas id="colorbarCanvas" width="18" height="256"></canvas>
+            <span id="cbMin">-0.0</span>
+          </div>
+        </div>
+
+        <div class="strip-card">
+          <h3>Streamwise Cross-Sections (constant x — click to jump)</h3>
+          <div id="stripGrid" class="strip-grid"></div>
+        </div>
+
+        <div class="spectra-card">
+          <div class="spectra-header">
+            <h3>1D Streamwise Spectra — Box (solid) vs. Theoretical Mann (dashed)</h3>
+            <div class="spectra-toggles">
+              <label class="spec-toggle"><input id="specShowUU" type="checkbox" checked /><span class="swatch" style="background:#4f8cff;"></span>UU</label>
+              <label class="spec-toggle"><input id="specShowVV" type="checkbox" checked /><span class="swatch" style="background:#f0a830;"></span>VV</label>
+              <label class="spec-toggle"><input id="specShowWW" type="checkbox" checked /><span class="swatch" style="background:#3fb950;"></span>WW</label>
+              <label class="spec-toggle"><input id="specShowUW" type="checkbox" checked /><span class="swatch" style="background:#e06c75;"></span>UW</label>
+            </div>
+          </div>
+          <canvas id="spectraCanvas" width="840" height="280"></canvas>
+        </div>
+
+        <div id="statsBar" class="stats-bar">
+          <span>Build: <strong>—</strong></span>
+          <span>Factorization: <strong>—</strong></span>
+          <span>Generate: <strong>—</strong></span>
+          <span>Constraints: <strong>0</strong></span>
+          <span>Max error: <strong>—</strong></span>
+        </div>
+      </main>
+    </div>
+
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

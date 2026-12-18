@@ -83,3 +83,7 @@ output/
 
 # Local planning notes are kept out of the repository
 /plans/
+
+# Built WASM bindings (rebuilt via web/build.sh / web/build-standalone.py)
+/web/pkg/
+/web/mannrs-standalone.html

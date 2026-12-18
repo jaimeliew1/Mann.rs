@@ -16,7 +16,7 @@ use crate::constraints::Constraint;
 use crate::fft::{irfft3d, Execution};
 use crate::spectral_support::{kernel_index, Mode, RetainedSpectrum};
 use crate::stencil::StencilConfig;
-use std::time::Instant;
+use crate::Instant;
 
 /// Positions within this many grid spacings of a grid node are snapped to it.
 const ALIGNMENT_TOLERANCE: f64 = 1e-4;

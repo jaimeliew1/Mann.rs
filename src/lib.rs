@@ -45,6 +45,11 @@ mod tests;
 use ndarray::prelude::*;
 use std::f32::consts::PI;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use std::time::Instant;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use web_time::Instant;
+
 pub use ndarray;
 
 pub use self::constraints::{ConstrainedStencil, Constraint, ConstraintOptions};

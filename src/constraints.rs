@@ -13,7 +13,7 @@ use crate::stencil::{Stencil, VelocityComponents};
 use ndarray::prelude::*;
 use num::complex::{Complex32, Complex64};
 use rayon::prelude::*;
-use std::time::Instant;
+use crate::Instant;
 
 /// The scalar projection `direction . u(position) = value` of the velocity
 /// field at a point.

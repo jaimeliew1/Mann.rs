@@ -10,7 +10,7 @@ use crate::tensors::{MannTensor, SincCorrectedMannTensor, SpectralTensor};
 use num::complex::Complex32;
 use std::f32::consts::PI;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Instant;
+use crate::Instant;
 
 use ndarray::parallel::prelude::*;
 use ndarray::prelude::*;
