@@ -7,7 +7,7 @@ use crate::spectral_support::{build_retained_spectrum, kernel_index, RetainedSpe
 use crate::stencil::{Stencil, VelocityComponents};
 
 use ndarray::prelude::*;
-use numpy::{Complex32, Complex64};
+use num::complex::{Complex32, Complex64};
 use rayon::prelude::*;
 
 /// The scalar projection `direction . u(position) = value` of the velocity

@@ -2,7 +2,7 @@
 //! the middle of the x and y axes.
 
 use ndarray::prelude::*;
-use numpy::Complex32;
+use num::complex::Complex32;
 
 /// A spectral impulse response with its wave numbers, rolled so that zero
 /// frequency is in the middle of the x and y axes.

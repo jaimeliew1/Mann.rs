@@ -23,6 +23,7 @@ mannrs = "mannrs.CLI:CLI"
 
 [tool.maturin]
 python-packages = ["mannrs"]
+features = ["extension-module"]
 
 
 [build-system]

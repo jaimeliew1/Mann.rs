@@ -5,7 +5,7 @@ use crate::fft::irfft3d;
 use crate::stencil::freq_components;
 use crate::*;
 use ndarray::prelude::*;
-use numpy::Complex32;
+use num::complex::Complex32;
 
 const AE: f32 = 0.3;
 const PAIRS: [(usize, usize); 6] = [(0, 0), (0, 1), (0, 2), (1, 1), (1, 2), (2, 2)];

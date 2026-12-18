@@ -79,10 +79,10 @@ fn periodic_trilinear(field: &Array3<f32>, dx: [f32; 3], x: [f32; 3]) -> f64 {
     total
 }
 
-fn test_spectrum(dim: (usize, usize, usize), phase: f32) -> Array3<numpy::Complex32> {
+fn test_spectrum(dim: (usize, usize, usize), phase: f32) -> Array3<num::complex::Complex32> {
     Array3::from_shape_fn(dim, |(i, j, k)| {
         let s = (i * 7 + j * 3 + k * 5) as f32 + phase;
-        numpy::Complex32::new(s.sin(), (1.7 * s).cos())
+        num::complex::Complex32::new(s.sin(), (1.7 * s).cos())
     })
 }
 

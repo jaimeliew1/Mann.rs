@@ -25,11 +25,15 @@
 //! let stencil = Stencil::try_new(config, 0.0, Execution::Parallel)?;
 //! let (u, v, w) = stencil.generate_turbulence(0.05, 1, Execution::Parallel);
 //! ```
+//!
+//! The Python bindings are behind the `python` feature, which is off by
+//! default. `ndarray` is re-exported so that its version need not be matched.
 mod constraint_system;
 mod constraints;
 mod fft;
 mod generation;
 mod numerics;
+#[cfg(feature = "python")]
 mod python_interface;
 mod spectral_impulse;
 mod spectral_support;
@@ -39,6 +43,8 @@ mod tests;
 
 use ndarray::prelude::*;
 use std::f32::consts::PI;
+
+pub use ndarray;
 
 pub use self::constraints::{ConstrainedStencil, Constraint, ConstraintOptions};
 pub use self::fft::Execution;

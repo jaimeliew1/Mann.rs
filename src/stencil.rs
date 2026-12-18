@@ -4,7 +4,7 @@ use crate::fft::{irfft3d, Execution};
 use crate::generation::{generate_velocity_fields, generate_velocity_spectra};
 use crate::spectral_impulse::SpectralImpulseResponse;
 use crate::tensors::{MannTensor, SincCorrectedMannTensor, SpectralTensor};
-use numpy::Complex32;
+use num::complex::Complex32;
 use std::f32::consts::PI;
 
 use ndarray::parallel::prelude::*;

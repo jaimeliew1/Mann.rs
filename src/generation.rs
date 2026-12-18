@@ -5,7 +5,7 @@ use crate::stencil::StencilConfig;
 use ndarray::prelude::*;
 use ndarray::Zip;
 use ndarray_rand::{rand::SeedableRng, rand_distr::Normal, RandomExt};
-use numpy::Complex32;
+use num::complex::Complex32;
 use std::f32::consts::{PI, SQRT_2};
 
 /// Returns an array `(nx, ny, nz, 3)` of complex, gaussian distributed random

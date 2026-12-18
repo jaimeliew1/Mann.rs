@@ -7,13 +7,21 @@ edition = "2018"
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 [lib]
 name = "mannrs"
-crate-type = ["cdylib"]
+# `cdylib` is the Python extension module, `rlib` lets Rust crates depend on it.
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# The Python bindings. Off by default so that Rust users need neither Python
+# nor the pyo3 and numpy crates.
+python = ["dep:pyo3", "dep:numpy"]
+# Building the Python extension module (enabled by maturin, see pyproject.toml).
+extension-module = ["python", "pyo3/extension-module"]
 
 
 [dependencies]
-pyo3 = { version = "0.25.1", features = ["extension-module"] }
+pyo3 = { version = "0.25.1", optional = true }
 ndarray = { version = "0.16.1", features = ["rayon"] }
-numpy = "0.25.0"
+numpy = { version = "0.25.0", optional = true }
 ndarray-rand = "0.15.0"
 ndrustfft = "0.5.0"
 ninterp = "0.7.3"

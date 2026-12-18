@@ -1,6 +1,6 @@
 use crate::*;
 use ndarray::prelude::*;
-use numpy::Complex32;
+use num::complex::Complex32;
 
 /// Sum of squares and a sum weighted by the position of each entry, so that a
 /// permuted array (an axis-order mistake) changes the checksum.

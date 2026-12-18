@@ -2,7 +2,7 @@
 
 use ndarray::prelude::*;
 
-use numpy::Complex32;
+use num::complex::Complex32;
 
 use crate::numerics::bisect_positive;
 use crate::spectral_impulse::roll_1d_array;

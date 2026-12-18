@@ -11,7 +11,7 @@ use faer::sparse::linalg::lu::{factorize_symbolic_lu, LuRef, NumericLu, Symbolic
 use faer::sparse::{SparseColMat, Triplet};
 use faer::{Conj, MatMut, MatRef};
 use ndarray::prelude::*;
-use numpy::{Complex32, Complex64};
+use num::complex::{Complex32, Complex64};
 use rayon::prelude::*;
 
 use crate::constraints::Constraint;

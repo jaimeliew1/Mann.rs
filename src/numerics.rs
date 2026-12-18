@@ -169,6 +169,7 @@ pub(crate) fn trapezoidal_integral_2d(f: &Array2<f32>, x: &Array1<f32>, y: &Arra
 /// # Returns
 ///
 /// * A 2D ndarray where the element at (i, j) is the absolute distance between x[i] and x[j].
+#[cfg(any(feature = "python", test))]
 pub(crate) fn distance_matrix(x: &Array1<f32>) -> Array2<f32> {
     let x_row: ArrayView2<f32> = x.view().insert_axis(ndarray::Axis(0)); // shape (1, n)
     let x_col: ArrayView2<f32> = x.view().insert_axis(ndarray::Axis(1)); // shape (n, 1)

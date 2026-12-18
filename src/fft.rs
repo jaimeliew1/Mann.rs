@@ -5,7 +5,7 @@ use ndrustfft::{
     ndfft, ndfft_par, ndfft_r2c, ndfft_r2c_par, ndifft, ndifft_par, ndifft_r2c, ndifft_r2c_par,
     FftHandler, R2cFftHandler,
 };
-use numpy::Complex32;
+use num::complex::Complex32;
 
 /// Whether computation runs on the Rayon pool.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
