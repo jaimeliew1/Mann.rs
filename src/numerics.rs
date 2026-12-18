@@ -4,9 +4,10 @@ use ndarray::prelude::*;
 
 /// Unnormalized sinc squared function
 pub fn sinc2(x: f32) -> f32 {
-    match x {
-        x if x == 0.0 => 1.0,
-        x => (x.sin() / x).powi(2),
+    if x == 0.0 {
+        1.0
+    } else {
+        (x.sin() / x).powi(2)
     }
 }
 

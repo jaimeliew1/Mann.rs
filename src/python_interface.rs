@@ -5,15 +5,50 @@
 use crate::numerics;
 use crate::stencil;
 use crate::tensors::*;
-use crate::{
-    ConstrainedStencil, Constraint, ConstraintOptions, Execution, Stencil, StencilConfig,
-};
+use crate::{ConstrainedStencil, Constraint, ConstraintOptions, Execution, Stencil, StencilConfig};
 use ndarray::Array1;
 use numpy::{
     Complex32, PyArray1, PyArray2, PyArray3, PyReadonlyArray1, PyReadonlyArray2, ToPyArray,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+
+type Fields<'py> = (
+    Bound<'py, PyArray3<f32>>,
+    Bound<'py, PyArray3<f32>>,
+    Bound<'py, PyArray3<f32>>,
+);
+type Spectra<'py> = (
+    Bound<'py, PyArray3<Complex32>>,
+    Bound<'py, PyArray3<Complex32>>,
+    Bound<'py, PyArray3<Complex32>>,
+);
+type TensorGrids<'py> = (
+    Bound<'py, PyArray3<f32>>,
+    Bound<'py, PyArray3<f32>>,
+    Bound<'py, PyArray3<f32>>,
+    Bound<'py, PyArray3<f32>>,
+);
+type Axes<'py> = (
+    Bound<'py, PyArray1<f32>>,
+    Bound<'py, PyArray1<f32>>,
+    Bound<'py, PyArray1<f32>>,
+);
+type Spectra4<'py> = (
+    Bound<'py, PyArray1<f32>>,
+    Bound<'py, PyArray1<f32>>,
+    Bound<'py, PyArray1<f32>>,
+    Bound<'py, PyArray1<f32>>,
+);
+type Impulses<'py> = (
+    Bound<'py, PyArray1<f32>>,
+    Bound<'py, PyArray1<f32>>,
+    Bound<'py, PyArray1<f32>>,
+    Bound<'py, PyArray3<Complex32>>,
+    Bound<'py, PyArray3<Complex32>>,
+    Bound<'py, PyArray3<Complex32>>,
+    Bound<'py, PyArray3<Complex32>>,
+);
 
 fn parse_constraints(constraints: PyReadonlyArray2<'_, f32>) -> PyResult<Vec<Constraint>> {
     let rows = constraints.as_array();
@@ -133,30 +168,13 @@ impl RustStencil {
         .map_err(PyValueError::new_err)?;
         Ok(RustConstrainedStencil { stencil })
     }
-    fn turbulence<'py>(
-        &self,
-        py: Python<'py>,
-        ae: f32,
-        seed: u64,
-        parallel: bool,
-    ) -> (
-        Bound<'py, PyArray3<f32>>,
-        Bound<'py, PyArray3<f32>>,
-        Bound<'py, PyArray3<f32>>,
-    ) {
+    fn turbulence<'py>(&self, py: Python<'py>, ae: f32, seed: u64, parallel: bool) -> Fields<'py> {
         let (U_f, V_f, W_f) = self.stencil.generate_turbulence(ae, seed, parallel.into());
 
         (U_f.to_pyarray(py), V_f.to_pyarray(py), W_f.to_pyarray(py))
     }
 
-    fn get_axes<'py>(
-        &self,
-        py: Python<'py>,
-    ) -> (
-        Bound<'py, PyArray1<f32>>,
-        Bound<'py, PyArray1<f32>>,
-        Bound<'py, PyArray1<f32>>,
-    ) {
+    fn get_axes<'py>(&self, py: Python<'py>) -> Axes<'py> {
         let (x, y, z) = self.stencil.config().axes();
 
         (x.to_pyarray(py), y.to_pyarray(py), z.to_pyarray(py))
@@ -167,11 +185,7 @@ impl RustStencil {
         ae: f32,
         seed: u64,
         parallel: bool,
-    ) -> (
-        Bound<'py, PyArray3<Complex32>>,
-        Bound<'py, PyArray3<Complex32>>,
-        Bound<'py, PyArray3<Complex32>>,
-    ) {
+    ) -> Spectra<'py> {
         let (U_f, V_f, W_f) = self
             .stencil
             .generate_velocity_spectra(ae, seed, parallel.into());
@@ -179,15 +193,7 @@ impl RustStencil {
         (U_f.to_pyarray(py), V_f.to_pyarray(py), W_f.to_pyarray(py))
     }
 
-    fn spectral_component_grids<'py>(
-        &self,
-        py: Python<'py>,
-    ) -> (
-        Bound<'py, PyArray3<f32>>,
-        Bound<'py, PyArray3<f32>>,
-        Bound<'py, PyArray3<f32>>,
-        Bound<'py, PyArray3<f32>>,
-    ) {
+    fn spectral_component_grids<'py>(&self, py: Python<'py>) -> TensorGrids<'py> {
         let (Ruu_f, Rvv_f, Rww_f, Ruw_f) = &self.stencil.spectral_component_grids(self.execution);
 
         (
@@ -198,15 +204,7 @@ impl RustStencil {
         )
     }
 
-    fn correlation_grids<'py>(
-        &self,
-        py: Python<'py>,
-    ) -> (
-        Bound<'py, PyArray3<f32>>,
-        Bound<'py, PyArray3<f32>>,
-        Bound<'py, PyArray3<f32>>,
-        Bound<'py, PyArray3<f32>>,
-    ) {
+    fn correlation_grids<'py>(&self, py: Python<'py>) -> TensorGrids<'py> {
         let (Ruu, Rvv, Rww, Ruw) = &self.stencil.correlation_grids(self.execution);
 
         (
@@ -216,18 +214,7 @@ impl RustStencil {
             Ruw.to_pyarray(py),
         )
     }
-    fn spectral_impulses<'py>(
-        &self,
-        py: Python<'py>,
-    ) -> (
-        Bound<'py, PyArray1<f32>>,
-        Bound<'py, PyArray1<f32>>,
-        Bound<'py, PyArray1<f32>>,
-        Bound<'py, PyArray3<numpy::Complex32>>,
-        Bound<'py, PyArray3<numpy::Complex32>>,
-        Bound<'py, PyArray3<numpy::Complex32>>,
-        Bound<'py, PyArray3<numpy::Complex32>>,
-    ) {
+    fn spectral_impulses<'py>(&self, py: Python<'py>) -> Impulses<'py> {
         let (imp_uu, imp_vv, imp_ww, imp_uw) = &self.stencil.spectral_impulses(self.execution);
 
         (
@@ -280,33 +267,24 @@ impl RustConstrainedStencil {
             aperiodic_y,
             aperiodic_z,
         );
-        let stencil = Stencil::try_new(config, sinc_thres, execution).and_then(|stencil| {
-            ConstrainedStencil::try_new(
-                stencil,
-                constraints,
-                ConstraintOptions {
-                    correlation_threshold: corr_thres,
-                    spectral_compression_target,
-                    refinement_iterations,
-                },
-                execution,
-            )
-        })
-        .map_err(PyValueError::new_err)?;
+        let stencil = Stencil::try_new(config, sinc_thres, execution)
+            .and_then(|stencil| {
+                ConstrainedStencil::try_new(
+                    stencil,
+                    constraints,
+                    ConstraintOptions {
+                        correlation_threshold: corr_thres,
+                        spectral_compression_target,
+                        refinement_iterations,
+                    },
+                    execution,
+                )
+            })
+            .map_err(PyValueError::new_err)?;
         Ok(RustConstrainedStencil { stencil })
     }
 
-    fn turbulence<'py>(
-        &self,
-        py: Python<'py>,
-        ae: f32,
-        seed: u64,
-        parallel: bool,
-    ) -> (
-        Bound<'py, PyArray3<f32>>,
-        Bound<'py, PyArray3<f32>>,
-        Bound<'py, PyArray3<f32>>,
-    ) {
+    fn turbulence<'py>(&self, py: Python<'py>, ae: f32, seed: u64, parallel: bool) -> Fields<'py> {
         let (U, V, W) = self.stencil.generate_turbulence(ae, seed, parallel.into());
         (U.to_pyarray(py), V.to_pyarray(py), W.to_pyarray(py))
     }
@@ -324,23 +302,16 @@ impl RustConstrainedStencil {
         )
     }
 
-    fn get_axes<'py>(
-        &self,
-        py: Python<'py>,
-    ) -> (
-        Bound<'py, PyArray1<f32>>,
-        Bound<'py, PyArray1<f32>>,
-        Bound<'py, PyArray1<f32>>,
-    ) {
+    fn get_axes<'py>(&self, py: Python<'py>) -> Axes<'py> {
         let (x, y, z) = self.stencil.stencil.config().axes();
         (x.to_pyarray(py), y.to_pyarray(py), z.to_pyarray(py))
     }
 
-    fn sparsity<'py>(&self) -> f64 {
+    fn sparsity(&self) -> f64 {
         self.stencil.sparsity
     }
 
-    fn spectral_compression<'py>(&self) -> f64 {
+    fn spectral_compression(&self) -> f64 {
         self.stencil.spectral_compression
     }
 }
@@ -359,11 +330,7 @@ pub fn mannrs(m: &Bound<'_, PyModule>) -> PyResult<()> {
         Lx: f32,
         Ly: f32,
         Lz: f32,
-    ) -> (
-        Bound<'py, PyArray1<f32>>,
-        Bound<'py, PyArray1<f32>>,
-        Bound<'py, PyArray1<f32>>,
-    ) {
+    ) -> Axes<'py> {
         let (f_x, f_y, f_z): (Array1<f32>, Array1<f32>, Array1<f32>) =
             stencil::freq_components([Lx, Ly, Lz], [Nx, Ny, Nz]);
         (f_x.to_pyarray(py), f_y.to_pyarray(py), f_z.to_pyarray(py))
@@ -486,12 +453,7 @@ pub fn mannrs(m: &Bound<'_, PyModule>) -> PyResult<()> {
         ae: f32,
         l: f32,
         gamma: f32,
-    ) -> (
-        Bound<'py, PyArray1<f32>>,
-        Bound<'py, PyArray1<f32>>,
-        Bound<'py, PyArray1<f32>>,
-        Bound<'py, PyArray1<f32>>,
-    ) {
+    ) -> Spectra4<'py> {
         let kx = kx.as_array().to_owned();
         let (uu, vv, ww, uw) = crate::mann_spectra(&kx, ae, l, gamma);
         (

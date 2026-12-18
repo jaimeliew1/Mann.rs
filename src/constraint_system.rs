@@ -321,9 +321,10 @@ pub enum Factorization {
         factor: Vec<f64>,
         n: usize,
     },
+    // Boxed: the sparse factors are much larger than the dense variant.
     Sparse {
-        symbolic: SymbolicLu<usize>,
-        numeric: NumericLu<usize, f64>,
+        symbolic: Box<SymbolicLu<usize>>,
+        numeric: Box<NumericLu<usize, f64>>,
     },
 }
 
@@ -365,7 +366,9 @@ impl Factorization {
                 Err(LltError::NonPositivePivot { index }) => Some(index),
                 Ok(_) => (0..n).find(|&i| {
                     let pivot = factor[i * n + i];
-                    !(pivot * pivot > SINGULAR_PIVOT * diagonal[i])
+                    // Also true for a NaN pivot.
+                    (pivot * pivot).partial_cmp(&(SINGULAR_PIVOT * diagonal[i]))
+                        != Some(std::cmp::Ordering::Greater)
                 }),
             };
             if let Some(index) = singular {
@@ -408,7 +411,13 @@ impl Factorization {
             MemBuffer::new(symbolic.factorize_numeric_lu_scratch::<f64>(par, Default::default()));
         symbolic.factorize_numeric_lu(&mut numeric, matrix.as_ref(), par, MemStack::new(&mut buffer), Default::default())
             .map_err(|e| format!("could not factorize the thresholded constraint covariance matrix (try lowering corr_thres): {e}"))?;
-        Ok((Factorization::Sparse { symbolic, numeric }, sparsity))
+        Ok((
+            Factorization::Sparse {
+                symbolic: Box::new(symbolic),
+                numeric: Box::new(numeric),
+            },
+            sparsity,
+        ))
     }
 
     pub fn solve(&self, rhs: &[f64], execution: Execution) -> Vec<f64> {

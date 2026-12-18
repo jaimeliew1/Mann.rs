@@ -46,9 +46,8 @@ pub(crate) fn lifetime_approx(mut k_length: f32) -> f32 {
     }
     let k_length_squared = k_length.powi(2);
     (1.0 + k_length_squared).powf(1.0 / 6.0) / k_length
-        * (1.2050983316598936 - 0.04079766636961979 * k_length
-            + 1.1050803451576134 * k_length_squared)
-        / (1.0 - 0.04103886513006046 * k_length + 1.1050902034670118 * k_length_squared)
+        * (1.205_098_4 - 0.040_797_666 * k_length + 1.105_080_4 * k_length_squared)
+        / (1.0 - 0.041_038_863 * k_length + 1.105_090_3 * k_length_squared)
 }
 
 pub(crate) fn vonkarman_spectrum(ae: f32, k: f32, length_scale: f32) -> f32 {

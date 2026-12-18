@@ -23,7 +23,7 @@ fn build_stencil(config: StencilConfig, sinc_threshold: f32, execution: Executio
     Stencil::try_new(config, sinc_threshold, execution).unwrap()
 }
 
-mod tests {
+mod unit {
     use crate::tensors::*;
     use crate::*;
     static TOL: f32 = 1e-5;
@@ -34,7 +34,7 @@ mod tests {
         let k = 2.0;
         let L = 2.0;
 
-        let correct = 0.5305357774587827;
+        let correct = 0.530_535_76;
         let ans = tensors::vonkarman_spectrum(ae, k, L);
 
         assert!((ans - correct).abs() < TOL);
@@ -43,7 +43,7 @@ mod tests {
     #[test]
     fn test_lifetime_approx() {
         let kL = 1.0;
-        let correct = 1.2341234009393085;
+        let correct = 1.234_123_3;
 
         let ans = tensors::lifetime_approx(kL);
 
@@ -57,9 +57,9 @@ mod tests {
         let K = &[1.0, 2.0, 3.0];
 
         let correct = [
-            [4.81365456e-04, -7.40562240e-05, -1.11084336e-04],
-            [-7.40562240e-05, 3.70281120e-04, -2.22168672e-04],
-            [-1.11084336e-04, -2.22168672e-04, 1.85140560e-04],
+            [4.813_654_5e-4, -7.405_622_5e-5, -1.110_843_4e-4],
+            [-7.405_622_5e-5, 3.702_811e-4, -2.221_686_7e-4],
+            [-1.110_843_4e-4, -2.221_686_7e-4, 1.851_405_5e-4],
         ];
         let ans: Array2<f32> = IsotropicTensor::new(ae, L).tensor(K);
         ans.into_iter()
@@ -125,9 +125,9 @@ mod tests {
         let K = &[1.0, 2.0, 3.0];
 
         let correct = [
-            [4.45246082e-04, 2.38208492e-06, -1.50003417e-04],
-            [2.38208492e-06, 2.56695868e-04, -1.71924607e-04],
-            [-1.50003417e-04, -1.71924607e-04, 1.64617544e-04],
+            [4.452_460_9e-4, 2.382_084_9e-6, -1.500_034_1e-4],
+            [2.382_084_9e-6, 2.566_958_7e-4, -1.719_246e-4],
+            [-1.500_034_1e-4, -1.719_246e-4, 1.646_175_4e-4],
         ];
         let ans: Array2<f32> = MannTensor::new(ae, L, gamma).tensor(K);
         ans.into_iter()
@@ -144,29 +144,34 @@ mod tests {
         let ans_Kx = [
             0.,
             0.62831855,
-            1.25663710,
-            1.88495565,
-            2.51327419,
-            -3.14159274,
-            -2.51327419,
-            -1.88495565,
-            -1.25663710,
+            1.256_637_1,
+            1.884_955_6,
+            2.513_274_2,
+            -std::f32::consts::PI,
+            -2.513_274_2,
+            -1.884_955_6,
+            -1.256_637_1,
             -0.62831855,
         ];
         let ans_Ky = [
             0.,
             0.31415927,
             0.62831855,
-            0.94247782,
-            1.25663710,
-            -1.57079637,
-            -1.25663710,
-            -0.94247782,
+            0.942_477_8,
+            1.256_637_1,
+            -1.570_796_4,
+            -1.256_637_1,
+            -0.942_477_8,
             -0.62831855,
             -0.31415927,
         ];
         let ans_Kz = [
-            0., 0.20943952, 0.41887903, 0.62831855, 0.83775806, 1.04719758,
+            0.,
+            0.20943952,
+            0.41887903,
+            0.62831855,
+            0.83775806,
+            std::f32::consts::FRAC_PI_3,
         ];
         Kx.into_iter()
             .zip(ans_Kx.iter())
@@ -388,7 +393,7 @@ mod tests {
                 im[a] as f64 - n[a] as f64
             };
             let angle = tau * mode * x[a] as f64 / (n[a] as f64 * dx[a] as f64);
-            term *= if n[a] % 2 == 0 && im[a] == n[a] / 2 {
+            term *= if n[a].is_multiple_of(2) && im[a] == n[a] / 2 {
                 num::Complex::new(angle.cos(), 0.0)
             } else {
                 num::Complex::from_polar(1.0, angle)
@@ -920,6 +925,7 @@ mod discrete_spectrum {
     }
 
     #[test]
+    #[allow(clippy::needless_range_loop)] // `seed` is also the generator seed
     fn field_spectrum_matches_the_discrete_covariance() {
         let seeds = 800;
         for stencil in cases() {
@@ -1062,8 +1068,9 @@ mod discrete_spectrum {
             b.swap(col, pivot);
             for row in col + 1..n {
                 let f = a[row][col] / a[col][col];
+                let pivot_row = a[col].clone();
                 for k in col..n {
-                    a[row][k] -= f * a[col][k];
+                    a[row][k] -= f * pivot_row[k];
                 }
                 b[row] -= f * b[col];
             }
@@ -1081,6 +1088,7 @@ mod discrete_spectrum {
     /// response to the constraint values, which is exact for one seed) and the
     /// conditional covariance (over seeds).
     #[test]
+    #[allow(clippy::needless_range_loop)] // `seed` is also the generator seed
     fn constrained_field_has_the_conditional_mean_and_covariance() {
         let stencil = super::build_stencil(
             super::config(3.0, 2.5, [6.0, 4.0, 4.0], [6, 4, 4], [true; 3]),

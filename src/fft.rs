@@ -37,10 +37,10 @@ impl Execution {
     pub fn rfft3d(self, input: &mut Array3<f32>) -> Array3<Complex32> {
         let (nx, ny, nz) = input.dim();
         let mut vhat: Array3<Complex32> = Array3::zeros((nx, ny, nz / 2 + 1));
-        let mut handler: R2cFftHandler<f32> = R2cFftHandler::new(nz);
+        let handler: R2cFftHandler<f32> = R2cFftHandler::new(nz);
         match self {
-            Execution::Serial => ndfft_r2c(input, &mut vhat, &mut handler, 2),
-            Execution::Parallel => ndfft_r2c_par(input, &mut vhat, &mut handler, 2),
+            Execution::Serial => ndfft_r2c(input, &mut vhat, &handler, 2),
+            Execution::Parallel => ndfft_r2c_par(input, &mut vhat, &handler, 2),
         }
 
         let mut vhat2: Array3<Complex32> = Array3::zeros((nx, ny, nz / 2 + 1));
@@ -80,10 +80,10 @@ impl Execution {
         }
 
         let mut output: Array3<f32> = Array3::zeros((nx, ny, nz));
-        let mut handler: R2cFftHandler<f32> = R2cFftHandler::new(nz);
+        let handler: R2cFftHandler<f32> = R2cFftHandler::new(nz);
         match self {
-            Execution::Serial => ndifft_r2c(&mut vhat, &mut output, &mut handler, 2),
-            Execution::Parallel => ndifft_r2c_par(&mut vhat, &mut output, &mut handler, 2),
+            Execution::Serial => ndifft_r2c(&vhat, &mut output, &handler, 2),
+            Execution::Parallel => ndifft_r2c_par(&vhat, &mut output, &handler, 2),
         }
         output
     }
