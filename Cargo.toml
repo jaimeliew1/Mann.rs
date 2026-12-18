@@ -1,6 +1,6 @@
 [package]
 name = "mannrs"
-version = "2.1.0-dev.1"
+version = "3.0.0-dev.1"
 edition = "2018"
 
 
