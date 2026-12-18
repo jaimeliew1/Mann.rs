@@ -26,11 +26,17 @@ class Windfield:
     """
 
     U: np.ndarray
+    """Streamwise velocity component, shape (Nx, Ny, Nz) in m/s."""
     V: np.ndarray
+    """Lateral velocity component, shape (Nx, Ny, Nz) in m/s."""
     W: np.ndarray
+    """Vertical velocity component, shape (Nx, Ny, Nz) in m/s."""
     x: np.ndarray
+    """Streamwise axis (Nx,) in m. Starts at zero."""
     y: np.ndarray
+    """Lateral axis (Ny,) in m. Starts at zero."""
     z: np.ndarray
+    """Vertical axis (Nz,) in m. Starts at zero."""
 
     def __post_init__(self):
         # Check that U, V, W are 3D and have the same shape
@@ -185,14 +191,26 @@ class Windfield:
             Path to the output file for the V-component of velocity.
         fn_w : str or Path
             Path to the output file for the W-component of velocity.
-        U_offset : float, optional
-            Offset added to the U-component of velocity before writing (default is 0.0).
+
+        Notes
+        -----
+        The data is written as little-endian float32 with the same layout as the
+        arrays (Nx, Ny, Nz). Use `velocity_offset` beforehand to add a mean wind speed.
         """
         np.array(self.U).astype("<f").tofile(fn_u)
         np.array(self.V).astype("<f").tofile(fn_v)
         np.array(self.W).astype("<f").tofile(fn_w)
 
     def to_npz(self, fn: Union[str, Path]) -> None:
+        """
+        Export the wind field to a NumPy ``.npz`` archive.
+
+        Parameters
+        ----------
+        fn : str or Path
+            Path to the output file. The archive contains the arrays ``u``, ``v``,
+            ``w`` (Nx, Ny, Nz) and the axes ``x``, ``y``, ``z``.
+        """
         np.savez(
             fn,
             allow_pickle=False,

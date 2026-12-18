@@ -53,11 +53,13 @@ class Stencil(BaseModel, extra="allow"):
     ) -> Stencil:
         """
         Apply constraints to the stencil.
-        Returns a ConstrainedStencil object.
+        Returns a new `Stencil` that includes the constraints; call `build()` on it.
 
-        With the default `corr_thres=0.0` the constraints are met exactly. Singular
-        constraint sets (duplicates, linearly dependent or too many for the retained
-        spectrum) raise a ValueError when the stencil is built.
+        Constraint values are velocity fluctuations (zero mean), at any position
+        inside the box. With the default `corr_thres=0.0` the constraints are met
+        exactly. Singular constraint sets (duplicates, linearly dependent or too many
+        for the retained spectrum) raise a ValueError when the stencil is built.
+        Check the fit of a generated box with `StencilInstance.constraint_errors`.
         """
         return Stencil(
             stencil_spec=self.stencil_spec,
@@ -197,7 +199,8 @@ class StencilInstance:
 
     def turbulence(self, ae: float, seed: int, parallel: bool = True) -> Windfield:
         """
-        Generate a constrained 3D Mann turbulence field realization.
+        Generate a 3D Mann turbulence field realization. If the stencil was built
+        with constraints, the field matches them.
 
         Parameters
         ----------
@@ -211,7 +214,7 @@ class StencilInstance:
         Returns
         -------
         Windfield
-            Resultant turbulent velocity field.
+            Resultant turbulent velocity field, with zero mean (fluctuations only).
         """
         U, V, W = self.stencil.turbulence(float(ae), int(seed), parallel)
         x, y, z = self.get_axes()
