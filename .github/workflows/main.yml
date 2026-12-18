@@ -85,6 +85,7 @@ jobs:
           $iArgs = ($wanted | ForEach-Object { "-i $($found[$_])" }) -join ' '
           Write-Host "Using interpreters: $iArgs"
           "args=$iArgs" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          exit 0
       - name: Build wheels
         uses: PyO3/maturin-action@v1
         with:
