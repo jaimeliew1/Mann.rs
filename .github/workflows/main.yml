@@ -62,11 +62,34 @@ jobs:
         with:
           python-version: ${{ env.PYTHON_VERSIONS }}
           architecture: x64
+      - name: Locate Python interpreters
+        id: pythons
+        shell: pwsh
+        run: |
+          $wanted = ($env:PYTHON_VERSIONS -split '\s+') | Where-Object { $_ }
+          $found = @{}
+          foreach ($dir in ($env:PATH -split ';')) {
+            if (-not $dir) { continue }
+            $exe = Join-Path $dir 'python.exe'
+            if (Test-Path $exe -PathType Leaf) {
+              $ver = (& $exe -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')" 2>$null)
+              if ($ver -and ($wanted -contains $ver) -and (-not $found.ContainsKey($ver))) {
+                $found[$ver] = $exe -replace '\\', '/'
+              }
+            }
+          }
+          $missing = $wanted | Where-Object { -not $found.ContainsKey($_) }
+          if ($missing) {
+            throw "Could not find Python interpreters on PATH for versions: $($missing -join ', ')"
+          }
+          $iArgs = ($wanted | ForEach-Object { "-i $($found[$_])" }) -join ' '
+          Write-Host "Using interpreters: $iArgs"
+          "args=$iArgs" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
       - name: Build wheels
         uses: PyO3/maturin-action@v1
         with:
           target: x64
-          args: --release --out dist --find-interpreter
+          args: --release --out dist ${{ steps.pythons.outputs.args }}
           sccache: ${{ !startsWith(github.ref, 'refs/tags/') }}
       - uses: actions/upload-artifact@v6
         with:
@@ -88,11 +111,21 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: ${{ env.PYTHON_VERSIONS }}
+      - name: Locate Python interpreters
+        id: pythons
+        run: |
+          args=""
+          for v in $PYTHON_VERSIONS; do
+            exe=$(command -v "python$v")
+            args="$args -i $exe"
+          done
+          echo "Using interpreters:$args"
+          echo "args=$args" >> "$GITHUB_OUTPUT"
       - name: Build wheels
         uses: PyO3/maturin-action@v1
         with:
           target: ${{ matrix.platform.target }}
-          args: --release --out dist --find-interpreter
+          args: --release --out dist${{ steps.pythons.outputs.args }}
           sccache: ${{ !startsWith(github.ref, 'refs/tags/') }}
       - uses: actions/upload-artifact@v6
         with:
