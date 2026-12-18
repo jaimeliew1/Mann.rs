@@ -25,7 +25,7 @@ Plotting needs `matplotlib`, and example 08 needs `pillow`.
 | 9 | [`example_09_command_line_and_toml.py`](https://github.com/jaimeliew1/Mann.rs/blob/master/examples/example_09_command_line_and_toml.py) | Describe a simulation in a TOML file and run it with `mannrs` or `Stencil.from_toml`. |
 
 Constraints can be placed anywhere in the box, and every constrained example
-checks its fit with `StencilInstance.constraint_errors`. Constraint values are
+checks its fit with `StencilInstance.turbulence_with_diagnostics`. Constraint values are
 velocity *fluctuations*, so subtract the mean wind from measurements first.
 
 ## Advanced

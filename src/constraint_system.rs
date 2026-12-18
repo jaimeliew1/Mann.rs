@@ -15,9 +15,11 @@ use num::complex::{Complex32, Complex64};
 use rayon::prelude::*;
 
 use crate::constraints::Constraint;
+use crate::diagnostics::ConstraintSolver;
 use crate::fft::{irfft3d, Execution};
 use crate::spectral_support::{kernel_index, Mode, RetainedSpectrum};
 use crate::stencil::StencilConfig;
+use std::time::Instant;
 
 /// Positions within this many grid spacings of a grid node are snapped to it.
 const ALIGNMENT_TOLERANCE: f64 = 1e-4;
@@ -27,6 +29,9 @@ const ALIGNMENT_TOLERANCE: f64 = 1e-4;
 pub(crate) struct Observation {
     pub grid_position: [f64; 3],
     pub aligned: Option<[usize; 3]>,
+    /// Euclidean distance (in grid spacings) moved when snapped to an aligned
+    /// grid node; `0.0` for exact grid nodes and off-grid observations.
+    pub snap_distance_grid: f64,
     pub direction: [f64; 3],
     pub value: f64,
 }
@@ -58,6 +63,7 @@ pub(crate) fn observations(
             let mut grid_position = [0.0; 3];
             let mut grid_index = [0; 3];
             let mut aligned = true;
+            let mut snap_dist_sq = 0.0_f64;
             for (axis, (name, x)) in ["x", "y", "z"].iter().zip(c.position).enumerate() {
                 let max = (box_size[axis] - 1) as f64;
                 let mut u = x as f64 / dx[axis] as f64;
@@ -67,8 +73,10 @@ pub(crate) fn observations(
                         max as f32 * dx[axis]
                     ));
                 }
-                if (u - u.round()).abs() <= ALIGNMENT_TOLERANCE {
+                let delta = (u - u.round()).abs();
+                if delta <= ALIGNMENT_TOLERANCE {
                     u = u.round();
+                    snap_dist_sq += delta * delta;
                 } else {
                     aligned = false;
                 }
@@ -78,6 +86,7 @@ pub(crate) fn observations(
             Ok(Observation {
                 grid_position,
                 aligned: aligned.then_some(grid_index),
+                snap_distance_grid: if aligned { snap_dist_sq.sqrt() } else { 0.0 },
                 direction: c.direction.map(|v| v as f64 / norm),
                 value: c.value as f64 / norm,
             })
@@ -328,17 +337,26 @@ pub(crate) enum Factorization {
     },
 }
 
+/// Timing and solver stats returned alongside a [`Factorization`].
+pub(crate) struct FactorizationStats {
+    pub solver: ConstraintSolver,
+    pub sparsity: f64,
+    pub matrix_assembly_s: f64,
+    pub factorization_s: f64,
+}
+
 impl Factorization {
     /// Assembles and factorizes `A`. Entries with `|A_ij| <= threshold` are
     /// dropped (the diagonal is kept); a zero threshold keeps the exact dense
-    /// matrix. Returns the fraction of dropped entries.
+    /// matrix. Returns the factorization and assembly/factorization stats.
     pub(crate) fn new(
         evaluator: &PairEvaluator,
         threshold: f32,
         execution: Execution,
-    ) -> Result<(Self, f64), String> {
+    ) -> Result<(Self, FactorizationStats), String> {
         let n = evaluator.observations.len();
         if threshold <= 0.0 {
+            let t_assemble = Instant::now();
             let mut factor = vec![0.0; n * n];
             // The upper triangle of the row-major matrix is the lower
             // triangle of the same symmetric matrix in column-major order.
@@ -347,7 +365,9 @@ impl Factorization {
                 Execution::Serial => factor.chunks_mut(n).enumerate().for_each(fill),
                 Execution::Parallel => factor.par_chunks_mut(n).enumerate().for_each(fill),
             }
+            let matrix_assembly_s = t_assemble.elapsed().as_secs_f64();
 
+            let t_factor = Instant::now();
             let diagonal: Vec<f64> = (0..n).map(|i| factor[i * n + i]).collect();
             let par = execution.faer();
             let mut buffer =
@@ -378,9 +398,19 @@ impl Factorization {
                      (try a lower spectral_compression_target)"
                 ));
             }
-            return Ok((Factorization::Dense { factor, n }, 0.0));
+            let factorization_s = t_factor.elapsed().as_secs_f64();
+            return Ok((
+                Factorization::Dense { factor, n },
+                FactorizationStats {
+                    solver: ConstraintSolver::DenseCholesky,
+                    sparsity: 0.0,
+                    matrix_assembly_s,
+                    factorization_s,
+                },
+            ));
         }
 
+        let t_assemble = Instant::now();
         let row_triplets = |i| {
             let mut row = vec![0.0; n - i];
             evaluator.fill_row(i, &mut row);
@@ -403,6 +433,9 @@ impl Factorization {
         let sparsity = 1.0 - triplets.len() as f64 / (n as f64).powi(2);
         let matrix = SparseColMat::<usize, f64>::try_new_from_triplets(n, n, &triplets)
             .map_err(|_| "could not assemble the sparse constraint matrix".to_string())?;
+        let matrix_assembly_s = t_assemble.elapsed().as_secs_f64();
+
+        let t_factor = Instant::now();
         let symbolic = factorize_symbolic_lu(matrix.as_ref().symbolic(), Default::default())
             .map_err(|e| format!("could not analyze the sparse constraint matrix: {e}"))?;
         let mut numeric = NumericLu::new();
@@ -411,12 +444,18 @@ impl Factorization {
             MemBuffer::new(symbolic.factorize_numeric_lu_scratch::<f64>(par, Default::default()));
         symbolic.factorize_numeric_lu(&mut numeric, matrix.as_ref(), par, MemStack::new(&mut buffer), Default::default())
             .map_err(|e| format!("could not factorize the thresholded constraint covariance matrix (try lowering corr_thres): {e}"))?;
+        let factorization_s = t_factor.elapsed().as_secs_f64();
         Ok((
             Factorization::Sparse {
                 symbolic: Box::new(symbolic),
                 numeric: Box::new(numeric),
             },
-            sparsity,
+            FactorizationStats {
+                solver: ConstraintSolver::SparseLu,
+                sparsity,
+                matrix_assembly_s,
+                factorization_s,
+            },
         ))
     }
 

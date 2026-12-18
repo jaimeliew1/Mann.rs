@@ -44,8 +44,9 @@ def main() -> None:
     print(f"Building the stencil with {len(constraints)} constraints...")
     stencil = Stencil(**MANN_PARAMS).constrain(constraints).build()
 
-    boxes = [stencil.turbulence(AE, seed) for seed in SEEDS]
-    error = max(np.abs(stencil.constraint_errors(AE, seed)).max() for seed in SEEDS)
+    results = [stencil.turbulence_with_diagnostics(AE, seed) for seed in SEEDS]
+    boxes = [box for box, _ in results]
+    error = max(diagnostics.constraints.max_abs_error for _, diagnostics in results)
     print(f"Largest constraint error over {len(SEEDS)} boxes: {error:.1e} m/s")
 
     iy, iz = len(boxes[0].y) // 2, len(boxes[0].z) // 2

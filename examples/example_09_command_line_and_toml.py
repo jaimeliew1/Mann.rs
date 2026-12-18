@@ -38,11 +38,10 @@ def main() -> None:
     stencil = simulation.build()
 
     for box in simulation.turbulence_boxes:
-        wind = stencil.turbulence(box.ae, box.seed)
-        errors = stencil.constraint_errors(box.ae, box.seed)
+        wind, diagnostics = stencil.turbulence_with_diagnostics(box.ae, box.seed)
         print(
             f"  seed {box.seed}: {wind}, "
-            f"largest constraint error {np.abs(errors).max():.1e} m/s "
+            f"largest constraint error {diagnostics.constraints.max_abs_error:.1e} m/s "
             f"(the CLI would write {box.output})"
         )
 

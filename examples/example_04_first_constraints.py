@@ -12,8 +12,9 @@ grid nodes.
 Mann.rs generates zero-mean *fluctuations*, so the constrained values are
 fluctuations too: a reading of 9.5 m/s in a 8 m/s mean wind is `u = 1.5`.
 
-`constraint_errors` reports `value - field` at every constraint, so the fit can
-be checked directly.
+`turbulence_with_diagnostics` returns the field together with a diagnostics
+object whose `constraints.errors` reports `value - field` at every constraint,
+so the fit can be checked directly.
 
 Run:
     python examples/example_04_first_constraints.py
@@ -47,11 +48,14 @@ CONSTRAINTS = [
 
 def main() -> None:
     stencil = Stencil(**MANN_PARAMS).constrain(CONSTRAINTS).build()
-    boxes = [stencil.turbulence(AE, seed) for seed in SEEDS]
+    results = [stencil.turbulence_with_diagnostics(AE, seed) for seed in SEEDS]
+    boxes = [box for box, _ in results]
 
-    for seed in SEEDS:
-        errors = stencil.constraint_errors(AE, seed)
-        print(f"seed {seed}: largest constraint error {np.abs(errors).max():.1e} m/s")
+    for seed, (_, diagnostics) in zip(SEEDS, results):
+        print(
+            f"seed {seed}: largest constraint error "
+            f"{diagnostics.constraints.max_abs_error:.1e} m/s"
+        )
 
     iy, iz = len(boxes[0].y) // 2, len(boxes[0].z) // 2
     fig, ax = plt.subplots(figsize=(10, 3.5), layout="constrained")

@@ -141,8 +141,8 @@ An executable CSV-based example with sample data is available in
 [`examples/example_07_lidar_los.py`](https://github.com/jaimeliew1/Mann.rs/blob/master/examples/example_07_lidar_los.py)
 and [`examples/lidar_los_sample.csv`](https://github.com/jaimeliew1/Mann.rs/blob/master/examples/lidar_los_sample.csv). It
 builds the constraints with `Constraint.los`, generates a box and reports the fit
-of the range gates using `StencilInstance.constraint_errors`. Check fits with
-`constraint_errors` rather than by sampling the returned box with trilinear
+of the range gates using `StencilInstance.turbulence_with_diagnostics`. Check fits
+with `diagnostics.constraints.errors` rather than by sampling the returned box with trilinear
 interpolation, which is not a valid check for constraints between grid nodes.
 
 ### Accuracy and cost of constraints
@@ -154,8 +154,8 @@ stencil, generate a box and check the fit:
 
 ```python
 stencil = Stencil(**mann_params).constrain(constraints).build()
-errors = stencil.constraint_errors(ae, seed)   # value - field, per observation
-print(abs(errors).max())
+wind, diagnostics = stencil.turbulence_with_diagnostics(ae, seed)
+print(diagnostics.constraints.max_abs_error)   # max |value - field| across observations
 ```
 
 The rest of this section explains how the constraints are enforced, for very
@@ -194,8 +194,8 @@ relative to the length scale `L` (box 128x64x64, `L = 30 m`, scattered between g
 | ~25 m (1 600) | 1.7 | 0.23 | 0.077 | 0.020 |
 | ~16 m (3 600) | 1.6 | does not converge | | |
 
-Use `StencilInstance.constraint_errors(ae, seed)` to check the remaining error of
-a set of constraints. Constraints that are dense relative to `L` and not on grid
+Use `StencilInstance.turbulence_with_diagnostics(ae, seed)` to check the remaining
+error of a set of constraints. Constraints that are dense relative to `L` and not on grid
 nodes do not converge; moving them onto grid nodes makes them exact and fast.
 
 The matrix is stored densely (about 8 bytes per entry: 40 000 constraints take

@@ -445,7 +445,8 @@ def test_constraint_types_in_toml(tmp_path):
     stencil = Stencil.from_toml(path)
     assert [c.type for c in stencil.constraint_spec.constraints] == ["velocity", "velocity", "los"]
     built = stencil.build(parallel=False)
-    assert np.max(np.abs(built.constraint_errors(ae, seed, parallel=False))) < 1e-4
+    _, diag = built.turbulence_with_diagnostics(ae, seed, parallel=False)
+    assert diag.constraints.max_abs_error < 1e-4
 
     for constraint_type in ("typo", None):
         los = data["constraint_spec"]["constraints"][2]
@@ -587,7 +588,7 @@ def test_off_grid_los_scan_is_met_by_the_fourier_observation():
         .constrain(constraints)
         .build()
     )
-    wind = stencil.turbulence(ae, seed)
+    wind, diag = stencil.turbulence_with_diagnostics(ae, seed)
     fields = (wind.U, wind.V, wind.W)
     for constraint, beam, (*_, value) in zip(constraints, beams, gates):
         point = (constraint.x, constraint.y, constraint.z)
@@ -595,7 +596,7 @@ def test_off_grid_los_scan_is_met_by_the_fourier_observation():
             n * fourier_evaluate(field, spacing, point) for n, field in zip(beam, fields)
         )
         assert observed == pytest.approx(value, abs=2e-3)
-    assert np.abs(stencil.constraint_errors(ae, seed)).max() < 2e-3
+    assert diag.constraints.max_abs_error < 2e-3
 
 
 def test_refinement_reduces_errors_of_constraints_between_grid_nodes():
@@ -615,16 +616,136 @@ def test_refinement_reduces_errors_of_constraints_between_grid_nodes():
             .constrain(constraints, refinement_iterations=iterations)
             .build()
         )
-        return np.abs(instance.constraint_errors(0.05, 1)).max()
+        _, diag = instance.turbulence_with_diagnostics(0.05, 1)
+        return diag.constraints.max_abs_error
 
     plain, refined = worst_error(0), worst_error(5)
     assert plain > 1e-2
     assert refined < 1e-3
 
 
-def test_constraint_errors_require_a_constrained_stencil():
-    with pytest.raises(RuntimeError):
-        Stencil(**params).build().constraint_errors(ae, seed)
+def test_unconstrained_diagnostics():
+    instance, build_diag = Stencil(**params).build_with_diagnostics(parallel=False)
+    assert build_diag.constrained is False
+    assert build_diag.parallel is False
+    assert build_diag.grid_shape == (16, 16, 16)
+    assert build_diag.extended_shape == (16, 31, 32)
+    assert build_diag.spacing == pytest.approx((12.5, 12.5, 12.5))
+    assert build_diag.total_spectral_modes == 16 * 31 * 17
+    assert 0 <= build_diag.sinc_corrected_modes <= build_diag.total_spectral_modes
+    assert build_diag.constraints is None
+    assert build_diag.timings.total_s >= build_diag.timings.spectral_stencil_s >= 0.0
+    assert build_diag.timings.factorization_s is None
+
+    wf_plain = instance.turbulence(ae, seed, parallel=False)
+    wf_diag, turb_diag = instance.turbulence_with_diagnostics(ae, seed, parallel=False)
+    np.testing.assert_array_equal(wf_plain.U, wf_diag.U)
+    np.testing.assert_array_equal(wf_plain.V, wf_diag.V)
+    np.testing.assert_array_equal(wf_plain.W, wf_diag.W)
+
+    assert turb_diag.ae == pytest.approx(ae)
+    assert turb_diag.seed == seed
+    assert turb_diag.constrained is False
+    assert turb_diag.constraints is None
+    assert turb_diag.timings.total_s >= 0.0
+    assert turb_diag.timings.spectral_generation_s >= 0.0
+    assert turb_diag.timings.inverse_fft_s >= 0.0
+    assert turb_diag.timings.residual_s is None
+    assert turb_diag.timings.solve_s is None
+
+
+def test_constrained_diagnostics_mixed_grid_and_offgrid():
+    # dx = dy = dz = 200 / 16 = 12.5 m
+    mixed = [
+        Constraint.velocity(x=25.0, y=25.0, z=25.0, u=0.5, v=-0.2),  # 2 exact on-grid obs
+        Constraint.velocity(x=50.0 + 1e-4, y=25.0, z=25.0, u=0.1),  # 1 snapped on-grid obs (delta = 8e-6 grid)
+        Constraint.velocity(x=55.0, y=31.0, z=43.0, u=-0.4),  # 1 off-grid obs
+    ]
+    instance, build_diag = (
+        Stencil(**params)
+        .constrain(mixed, spectral_compression_target=0.2, refinement_iterations=4)
+        .build_with_diagnostics(parallel=False)
+    )
+    assert build_diag.constrained is True
+    assert build_diag.constraints is not None
+    c = build_diag.constraints
+    assert c.n_observations == 4
+    assert c.n_on_grid == 3
+    assert c.n_off_grid == 1
+    assert c.n_snapped == 1
+    assert 0.0 < c.max_snap_distance_grid < 1e-4
+    assert c.n_direct + c.n_fft == 4
+    assert c.solver == "dense_cholesky"
+    assert c.sparsity == 0.0
+    assert c.spectral_compression >= 0.2
+    assert c.refinement_iterations == 4
+    assert build_diag.timings.retained_spectrum_s is not None
+    assert build_diag.timings.phases_s is not None
+    assert build_diag.timings.lag_tables_s is not None
+    assert build_diag.timings.matrix_assembly_s is not None
+    assert build_diag.timings.factorization_s is not None
+
+    wf_plain = instance.turbulence(ae, seed, parallel=False)
+    wf_diag, turb_diag = instance.turbulence_with_diagnostics(ae, seed, parallel=False)
+    np.testing.assert_array_equal(wf_plain.U, wf_diag.U)
+    np.testing.assert_array_equal(wf_plain.V, wf_diag.V)
+    np.testing.assert_array_equal(wf_plain.W, wf_diag.W)
+
+    assert turb_diag.constrained is True
+    assert turb_diag.constraints is not None
+    tc = turb_diag.constraints
+    assert tc.errors.shape == (4,)
+    assert tc.max_abs_error == pytest.approx(np.max(np.abs(tc.errors)))
+    assert tc.rmse == pytest.approx(np.sqrt(np.mean(tc.errors**2)))
+    assert tc.max_abs_error < 1e-3
+    assert len(tc.error_history) == tc.refinement_iterations_used + 1
+    assert tc.error_history[-1] == pytest.approx(tc.max_abs_error)
+    assert turb_diag.timings.residual_s is not None
+    assert turb_diag.timings.solve_s is not None
+
+    # Sparse solver path
+    _, sparse_diag = (
+        Stencil(**params)
+        .constrain(mixed, corr_thres=0.1)
+        .build_with_diagnostics(parallel=False)
+    )
+    assert sparse_diag.constraints.solver == "sparse_lu"
+    assert sparse_diag.constraints.sparsity > 0.0
+
+
+def test_cli_benchmark_outputs_diagnostics(tmp_path):
+    runner = CliRunner()
+    input_file = tmp_path / "input.toml"
+    output_file = tmp_path / "wf.npz"
+    bench_file = tmp_path / "bench.toml"
+
+    toml_dict = {
+        "stencil_spec": params,
+        "constraint_spec": {
+            "constraints": [
+                {"x": 50.0, "y": 100.0, "z": 100.0, "u": 0.5},
+                {"x": 105.0, "y": 100.0, "z": 100.0, "u": -0.5},
+            ]
+        },
+        "turbulence_boxes": [
+            {"ae": ae, "seed": seed, "output": str(output_file)}
+        ],
+    }
+    input_file.write_text(toml.dumps(toml_dict))
+
+    result = runner.invoke(
+        CLI, ["--serial", "--benchmark", str(bench_file), str(input_file)]
+    )
+    assert result.exit_code == 0, result.output
+    assert bench_file.exists()
+    bench = toml.loads(bench_file.read_text())
+    assert bench["build"]["constrained"] is True
+    assert bench["build"]["constraints"]["n_on_grid"] == 1
+    assert bench["build"]["constraints"]["n_off_grid"] == 1
+    assert "factorization_s" in bench["build"]["timings"]
+    assert len(bench["turbulence"]) == 1
+    assert bench["turbulence"][0]["constraints"]["max_abs_error"] < 1e-3
+    assert len(bench["turbulence"][0]["constraints"]["errors"]) == 2
 
 
 # ===== Constraint Class Tests =====
@@ -708,7 +829,7 @@ for threshold in (0.0, 0.2):
                .constrain(constraints, corr_thres=threshold, spectral_compression_target=0.0)
                .build(parallel=False))
     stencil.turbulence(0.5, 3, parallel=False)
-    stencil.constraint_errors(0.5, 3, parallel=False)
+    stencil.turbulence_with_diagnostics(0.5, 3, parallel=False)
 assert threads() == initial, (initial, threads())
 parallel = Stencil(**params).build(parallel=True)
 assert threads() > initial, (initial, threads())

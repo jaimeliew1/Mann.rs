@@ -169,7 +169,7 @@ stencil = Stencil(**mann_params).build(parallel=False)
 windfield = stencil.turbulence(ae, seed, parallel=False)
 ```
 
-Use `parallel=False` on `constraint_errors` as well. These flags control Mann.rs
+Use `parallel=False` on `build_with_diagnostics` and `turbulence_with_diagnostics` as well. These flags control Mann.rs
 computation, including constrained matrix assembly and solves; they do not
 control threads used by other libraries in the Python process.
 

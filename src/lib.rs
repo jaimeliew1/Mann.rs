@@ -30,6 +30,7 @@
 //! default. `ndarray` is re-exported so that its version need not be matched.
 mod constraint_system;
 mod constraints;
+mod diagnostics;
 mod fft;
 mod generation;
 mod numerics;
@@ -47,6 +48,10 @@ use std::f32::consts::PI;
 pub use ndarray;
 
 pub use self::constraints::{ConstrainedStencil, Constraint, ConstraintOptions};
+pub use self::diagnostics::{
+    BuildDiagnostics, BuildTimings, ConstraintBuildDiagnostics, ConstraintSolver,
+    ConstraintTurbulenceDiagnostics, TurbulenceDiagnostics, TurbulenceTimings,
+};
 pub use self::fft::Execution;
 use self::numerics::trapezoidal_integral_2d;
 pub use self::spectral_impulse::SpectralImpulseResponse;
