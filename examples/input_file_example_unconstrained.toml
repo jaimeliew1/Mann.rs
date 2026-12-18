@@ -9,9 +9,9 @@
 [stencil_spec]
 L = 30.0    # Length scale (m), size of large eddies
 gamma = 3.9 # Anisotropy, elongation of structures
-Lx = 200.0  # Domain length in x (m)
+Lx = 8192.0 # Domain length in x (m)
 Ly = 200.0  # Domain length in y (m)
-Lz = 8192.0 # Domain length in z (m)
+Lz = 200.0  # Domain length in z (m)
 Nx = 8192   # Grid points in x
 Ny = 32     # Grid points in y
 Nz = 32     # Grid points in z
@@ -49,7 +49,7 @@ output = "output3.nc"
 format = "netCDF"
 
 # Constraints: omit [constraint_spec] for an
-# unconstrained box. See example_constrained.toml
+# unconstrained box. See input_file_example_constrained.toml
 # for constrained turbulence input files.
 # [constraint_spec]
 # spectral_compression_target = 0.5

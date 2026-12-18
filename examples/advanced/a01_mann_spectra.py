@@ -2,7 +2,7 @@
 Plots the Mann frequency spectra (UU, VV, WW, UW) for given ae, L and gamma.
 
 Run:
-    python examples/example_01_mann_spectra.py
+    python examples/advanced/a01_mann_spectra.py
 """
 
 import numpy as np

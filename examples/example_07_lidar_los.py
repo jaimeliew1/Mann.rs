@@ -11,15 +11,15 @@ Conventions
   * The beam points outward from the lidar and the sample velocities are
     positive away from it. If your instrument reports positive velocity toward
     the lidar, negate the measurements before using them.
-  * Mannrs generates zero-mean fluctuations, so the projected mean wind is
+  * Mann.rs generates zero-mean fluctuations, so the projected mean wind is
     subtracted from each measurement.
 
 The sample CSV (columns range_m, azimuth_deg, elevation_deg, los_mps) is a
-synthetic scan with gates between grid nodes. Real lidar data should be
-quality-filtered and averaged before it is used as hard constraints.
+synthetic scan. Real lidar data should be quality-filtered and averaged before
+it is used as hard constraints.
 
 Run:
-    python examples/example_06_lidar_los_constraints.py
+    python examples/example_07_lidar_los.py
 """
 
 from pathlib import Path
@@ -35,7 +35,7 @@ MEAN_WIND = np.array([10.0, 0.5, 0.1])  # mean wind (U, V, W) [m/s]
 AE = 0.2
 SEED = 1234
 
-STENCIL_PARAMS = {
+MANN_PARAMS = {
     "L": 30.0,
     "gamma": 3.2,
     "Lx": 2000.0,
@@ -44,13 +44,10 @@ STENCIL_PARAMS = {
     "Nx": 40,
     "Ny": 20,
     "Nz": 16,
-    "aperiodic_x": True,
-    "aperiodic_y": False,
-    "aperiodic_z": False,
 }
 
 
-if __name__ == "__main__":
+def main() -> None:
     scan = np.genfromtxt(CSV_FILE, delimiter=",", names=True)
     ranges, azimuth, elevation, los = (
         scan[name] for name in ("range_m", "azimuth_deg", "elevation_deg", "los_mps")
@@ -68,17 +65,15 @@ if __name__ == "__main__":
     ]
 
     print(f"Building the constrained stencil for {len(constraints)} LOS gates...")
-    stencil = Stencil(**STENCIL_PARAMS).constrain(constraints).build()
+    stencil = Stencil(**MANN_PARAMS).constrain(constraints).build()
     wind = stencil.turbulence(AE, SEED)
 
-    # Errors are measured on the extended Fourier field, including off-grid gates.
+    # constraint_errors = measured - simulated fluctuation at every gate.
     errors = stencil.constraint_errors(AE, SEED)
     simulated = los - errors
     rmse = np.sqrt(np.mean(errors**2))
     print(f"LOS fit at the gates: RMSE {rmse:.1e} m/s")
-    print(f"Largest constraint error from the solver: {np.abs(errors).max():.1e} m/s")
 
-    print("Plotting...")
     iz = np.argmin(np.abs(wind.z - np.median(positions[:, 2])))
     fig, (ax_map, ax_fit) = plt.subplots(1, 2, figsize=(13, 5), layout="constrained")
     image = ax_map.imshow(
@@ -111,3 +106,7 @@ if __name__ == "__main__":
     )
     ax_fit.legend()
     plt.show()
+
+
+if __name__ == "__main__":
+    main()
