@@ -1,32 +1,30 @@
-#![allow(non_snake_case)]
 //! Coherence turbulence box generation using the Mann turbulence model.
 //!
 //! `Mannrs` provides a computationally efficient module for generating Mann
 //! turbulence boxes for wind turbine simulations. `Mannrs` is designed to be
 //! called from Python, however the underlying functions are also available in
 //! rust.
-mod python_interface;
-mod tensors;
-mod tests;
-mod utilities;
-mod unconstrained;
-mod constrained;
 mod constraint_system;
+mod constraints;
+mod fft;
+mod generation;
+mod numerics;
+mod python_interface;
 mod spectral_impulse;
+mod spectral_support;
+mod stencil;
+pub mod tensors;
+mod tests;
 
-
-use std::f32::consts::PI;
 use ndarray::prelude::*;
+use std::f32::consts::PI;
 
-
-
-pub use self::tensors::Tensors;
-pub use self::unconstrained::{Stencil, StencilParams};
-pub use self::constrained::{ConstrainedStencil, Constraint, WindConstraint};
+pub use self::constraints::{ConstrainedStencil, Constraint, ConstraintOptions};
+pub use self::fft::Execution;
+use self::numerics::trapezoidal_integral_2d;
 pub use self::spectral_impulse::SpectralImpulseResponse;
-use self::utilities::trapezoidal_integral_2d;
-use tensors::Tensors::{Sheared, TensorGenerator};
-
+pub use self::stencil::{Stencil, StencilConfig};
+use self::tensors::{MannTensor, SpectralTensor};
 
 pub fn mann_spectra(
     kx: &Array1<f32>,
@@ -34,7 +32,7 @@ pub fn mann_spectra(
     l: f32,
     gamma: f32,
 ) -> (Array1<f32>, Array1<f32>, Array1<f32>, Array1<f32>) {
-    let tensor_gen = Sheared::from_params(ae, l, gamma);
+    let tensor_gen = MannTensor::new(ae, l, gamma);
     let nr = 150;
     let ntheta = 30;
 

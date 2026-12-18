@@ -1,8 +1,30 @@
 #![allow(non_snake_case)]
 #![cfg(test)]
 
+use crate::{Execution, Stencil, StencilConfig};
+
+fn config(
+    length_scale: f32,
+    gamma: f32,
+    box_lengths: [f32; 3],
+    grid_shape: [usize; 3],
+    aperiodic_axes: [bool; 3],
+) -> StencilConfig {
+    StencilConfig {
+        length_scale,
+        gamma,
+        box_lengths,
+        grid_shape,
+        aperiodic_axes,
+    }
+}
+
+fn build_stencil(config: StencilConfig, sinc_threshold: f32, execution: Execution) -> Stencil {
+    Stencil::try_new(config, sinc_threshold, execution).unwrap()
+}
+
 mod tests {
-    use crate::tensors::Tensors::*;
+    use crate::tensors::*;
     use crate::*;
     static TOL: f32 = 1e-5;
 
@@ -39,7 +61,7 @@ mod tests {
             [-7.40562240e-05, 3.70281120e-04, -2.22168672e-04],
             [-1.11084336e-04, -2.22168672e-04, 1.85140560e-04],
         ];
-        let ans: Array2<f32> = Tensors::Isotropic::from_params(ae, L).tensor(K);
+        let ans: Array2<f32> = IsotropicTensor::new(ae, L).tensor(K);
         ans.into_iter()
             .zip(correct.iter().flatten())
             .for_each(|(a, b)| assert!((a - b).abs() < TOL));
@@ -55,7 +77,7 @@ mod tests {
             [-0.01825522, 0., 0.00608507],
             [0.01217015, -0.00608507, 0.],
         ];
-        let ans: Array2<f32> = Tensors::Isotropic::from_params(ae, L).decomp(K);
+        let ans: Array2<f32> = IsotropicTensor::new(ae, L).decomp(K);
         ans.into_iter()
             .zip(correct.iter().flatten())
             .for_each(|(a, b)| assert!((a - b).abs() < TOL));
@@ -72,7 +94,7 @@ mod tests {
             [0., 1., 0.12190881],
             [0., 0., 1.195048],
         ];
-        let ans: Array2<f32> = Tensors::Sheared::from_params(ae, L, gamma).sheared_transform(K);
+        let ans: Array2<f32> = MannTensor::new(ae, L, gamma).sheared_transform(K);
 
         ans.into_iter()
             .zip(correct.iter().flatten())
@@ -90,7 +112,7 @@ mod tests {
             [-0.01527416, -0.00058533, 0.0048014],
             [0.0114758, -0.0057379, 0.],
         ];
-        let ans: Array2<f32> = Tensors::Sheared::from_params(ae, L, gamma).decomp(K);
+        let ans: Array2<f32> = MannTensor::new(ae, L, gamma).decomp(K);
         ans.into_iter()
             .zip(correct.iter().flatten())
             .for_each(|(a, b)| assert!((a - b).abs() < TOL));
@@ -107,7 +129,7 @@ mod tests {
             [2.38208492e-06, 2.56695868e-04, -1.71924607e-04],
             [-1.50003417e-04, -1.71924607e-04, 1.64617544e-04],
         ];
-        let ans: Array2<f32> = Tensors::Sheared::from_params(ae, L, gamma).tensor(K);
+        let ans: Array2<f32> = MannTensor::new(ae, L, gamma).tensor(K);
         ans.into_iter()
             .zip(correct.iter().flatten())
             .for_each(|(a, b)| assert!((a - b).abs() < TOL));
@@ -118,7 +140,7 @@ mod tests {
         let (Lx, Ly, Lz) = (10.0, 20.0, 30.0);
         let (Nx, Ny, Nz) = (10, 10, 10);
         let (Kx, Ky, Kz): (Array1<f32>, Array1<f32>, Array1<f32>) =
-            utilities::freq_components(Lx, Ly, Lz, Nx, Ny, Nz);
+            stencil::freq_components([Lx, Ly, Lz], [Nx, Ny, Nz]);
         let ans_Kx = [
             0.,
             0.62831855,
@@ -159,7 +181,7 @@ mod tests {
 
     #[test]
     fn test_fftfreq_standard() {
-        let arr: Array1<f32> = utilities::fftfreq(10, 1.0);
+        let arr: Array1<f32> = stencil::fftfreq(10, 1.0);
         let expected = [0.0, 0.1, 0.2, 0.3, 0.4, -0.5, -0.4, -0.3, -0.2, -0.1];
         arr.into_iter()
             .zip(expected.iter())
@@ -168,7 +190,7 @@ mod tests {
 
     #[test]
     fn test_rfftfreq_standard() {
-        let arr: Array1<f32> = utilities::rfftfreq(10, 1.0);
+        let arr: Array1<f32> = stencil::rfftfreq(10, 1.0);
         let expected = [0.0, 0.1, 0.2, 0.3, 0.4, 0.5];
         arr.into_iter()
             .zip(expected.iter())
@@ -177,136 +199,130 @@ mod tests {
 
     #[test]
     fn test_get_axes_fft_grid_spacing() {
-        let p = crate::unconstrained::StencilParams {
-            L: 1.0,
+        let p = StencilConfig {
+            length_scale: 1.0,
             gamma: 0.0,
-            Lx: 10.0,
-            Ly: 20.0,
-            Lz: 30.0,
-            Nx: 10,
-            Ny: 10,
-            Nz: 10,
-            aperiodic_x: false,
-            aperiodic_y: false,
-            aperiodic_z: false,
+            box_lengths: [10.0, 20.0, 30.0],
+            grid_shape: [10, 10, 10],
+            aperiodic_axes: [false; 3],
         };
-        let (x, y, z) = p.get_axes();
+        let (x, y, z) = p.axes();
         assert_eq!(x[0], 0.0);
         assert_eq!(x[9], 9.0);
         assert_eq!(y[9], 18.0);
         assert_eq!(z[9], 27.0);
-        assert!((x[1] - x[0] - p.Lx / p.Nx as f32).abs() < TOL);
-        assert!((y[1] - y[0] - p.Ly / p.Ny as f32).abs() < TOL);
-        assert!((z[1] - z[0] - p.Lz / p.Nz as f32).abs() < TOL);
+        assert!((x[1] - x[0] - p.box_lengths[0] / p.grid_shape[0] as f32).abs() < TOL);
+        assert!((y[1] - y[0] - p.box_lengths[1] / p.grid_shape[1] as f32).abs() < TOL);
+        assert!((z[1] - z[0] - p.box_lengths[2] / p.grid_shape[2] as f32).abs() < TOL);
     }
 
     #[test]
     fn test_constrained_stencil_preserves_constraint_point() {
-        let stencil = Stencil::from_params(
-            1.0, 0.0, 10.0, 10.0, 10.0, 8, 8, 8, false, false, false, 0.0, false,
-        );
+        let stencil = Stencil::try_new(
+            StencilConfig {
+                length_scale: 1.0,
+                gamma: 0.0,
+                box_lengths: [10.0; 3],
+                grid_shape: [8; 3],
+                aperiodic_axes: [false; 3],
+            },
+            0.0,
+            Execution::Serial,
+        )
+        .unwrap();
         let ae = 1.0;
         let seed = 42;
-        let (U, _, _) = stencil.turbulate(ae, seed, false);
-        let (x, y, z) = stencil.p.get_axes();
+        let (U, _, _) = stencil.generate_turbulence(ae, seed, Execution::Serial);
+        let (x, y, z) = stencil.config().axes();
 
         let ix = 1;
         let iy = 2;
         let iz = 3;
-        let constraint = Constraint {
-            x: x[ix],
-            y: y[iy],
-            z: z[iz],
-            u: U[[ix, iy, iz]],
-        };
-        let constrained = ConstrainedStencil::new(stencil.clone(), vec![constraint], 0.0, 0.0);
-        let (U_constrained, _, _) = constrained.turbulate(ae, seed, false);
+        let constraint = Constraint::u([x[ix], y[iy], z[iz]], U[[ix, iy, iz]]).unwrap();
+        let constrained = ConstrainedStencil::try_new(
+            stencil.clone(),
+            vec![constraint],
+            ConstraintOptions {
+                correlation_threshold: 0.0,
+                spectral_compression_target: 0.0,
+                refinement_iterations: 5,
+            },
+            Execution::Parallel,
+        )
+        .unwrap();
+        let (U_constrained, _, _) = constrained.generate_turbulence(ae, seed, Execution::Serial);
 
         assert!((U_constrained[[ix, iy, iz]] - U[[ix, iy, iz]]).abs() < 1e-5);
     }
 
     #[test]
     fn test_axes_fft_box_convention() {
-        let p = crate::unconstrained::StencilParams {
-            L: 1.0,
+        let p = StencilConfig {
+            length_scale: 1.0,
             gamma: 0.0,
-            Lx: 10.0,
-            Ly: 20.0,
-            Lz: 30.0,
-            Nx: 10,
-            Ny: 11,
-            Nz: 12,
-            aperiodic_x: false,
-            aperiodic_y: false,
-            aperiodic_z: false,
+            box_lengths: [10.0, 20.0, 30.0],
+            grid_shape: [10, 11, 12],
+            aperiodic_axes: [false; 3],
         };
-        let (x, y, z) = p.get_axes();
+        let (x, y, z) = p.axes();
+        let [lx, ly, lz] = p.box_lengths;
+        let [nx, ny, nz] = p.grid_shape;
 
-        assert_eq!(x.len(), p.Nx);
-        assert_eq!(y.len(), p.Ny);
-        assert_eq!(z.len(), p.Nz);
+        assert_eq!(x.len(), nx);
+        assert_eq!(y.len(), ny);
+        assert_eq!(z.len(), nz);
 
         assert!((x[0] - 0.0).abs() < TOL);
-        assert!((x[p.Nx - 1] - p.Lx * (p.Nx - 1) as f32 / p.Nx as f32).abs() < TOL);
-        assert!((x[1] - x[0] - p.Lx / p.Nx as f32).abs() < TOL);
+        assert!((x[nx - 1] - lx * (nx - 1) as f32 / nx as f32).abs() < TOL);
+        assert!((x[1] - x[0] - lx / nx as f32).abs() < TOL);
 
         assert!((y[0] - 0.0).abs() < TOL);
-        assert!((y[p.Ny - 1] - p.Ly * (p.Ny - 1) as f32 / p.Ny as f32).abs() < TOL);
-        assert!((y[1] - y[0] - p.Ly / p.Ny as f32).abs() < TOL);
+        assert!((y[ny - 1] - ly * (ny - 1) as f32 / ny as f32).abs() < TOL);
+        assert!((y[1] - y[0] - ly / ny as f32).abs() < TOL);
 
         assert!((z[0] - 0.0).abs() < TOL);
-        assert!((z[p.Nz - 1] - p.Lz * (p.Nz - 1) as f32 / p.Nz as f32).abs() < TOL);
-        assert!((z[1] - z[0] - p.Lz / p.Nz as f32).abs() < TOL);
+        assert!((z[nz - 1] - lz * (nz - 1) as f32 / nz as f32).abs() < TOL);
+        assert!((z[1] - z[0] - lz / nz as f32).abs() < TOL);
     }
 
     #[test]
     fn test_linear_wave_numbers_physical_box() {
-        let p = crate::unconstrained::StencilParams {
-            L: 1.0,
+        let p = StencilConfig {
+            length_scale: 1.0,
             gamma: 0.0,
-            Lx: 10.0,
-            Ly: 20.0,
-            Lz: 30.0,
-            Nx: 10,
-            Ny: 10,
-            Nz: 10,
-            aperiodic_x: false,
-            aperiodic_y: false,
-            aperiodic_z: false,
+            box_lengths: [10.0, 20.0, 30.0],
+            grid_shape: [10, 10, 10],
+            aperiodic_axes: [false; 3],
         };
         let (kx, ky, kz) = p.linear_wave_numbers();
+        let [nx, ny, nz] = p.grid_shape;
 
-        assert_eq!(kx.len(), p.Nx);
-        assert_eq!(ky.len(), p.Ny);
-        assert_eq!(kz.len(), p.Nz / 2 + 1);
+        assert_eq!(kx.len(), nx);
+        assert_eq!(ky.len(), ny);
+        assert_eq!(kz.len(), nz / 2 + 1);
         assert!((kx[1] - 0.1).abs() < TOL);
         assert!((ky[1] - 0.05).abs() < TOL);
         assert!((kz[1] - 1.0 / 30.0).abs() < TOL);
-        assert!((kx[p.Nx - 1] + 0.1).abs() < TOL);
+        assert!((kx[nx - 1] + 0.1).abs() < TOL);
     }
 
     #[test]
     fn test_aperiodic_linear_wave_numbers_physical_box() {
-        let p = crate::unconstrained::StencilParams {
-            L: 1.0,
+        let p = StencilConfig {
+            length_scale: 1.0,
             gamma: 0.0,
-            Lx: 10.0,
-            Ly: 20.0,
-            Lz: 30.0,
-            Nx: 10,
-            Ny: 10,
-            Nz: 10,
-            aperiodic_x: true,
-            aperiodic_y: false,
-            aperiodic_z: false,
+            box_lengths: [10.0, 20.0, 30.0],
+            grid_shape: [10, 10, 10],
+            aperiodic_axes: [true, false, false],
         };
 
         let (kx, ky, kz) = p.aperiodic_linear_wave_numbers();
-        let Nx_ext = 2 * p.Nx - 1;
+        let [nx, ny, nz] = p.grid_shape;
+        let Nx_ext = 2 * nx - 1;
 
         assert_eq!(kx.len(), Nx_ext);
-        assert_eq!(ky.len(), p.Ny);
-        assert_eq!(kz.len(), p.Nz / 2 + 1);
+        assert_eq!(ky.len(), ny);
+        assert_eq!(kz.len(), nz / 2 + 1);
         assert!((kx[1] - 1.0 / Nx_ext as f32).abs() < TOL);
         assert!((kx[Nx_ext - 1] + 1.0 / Nx_ext as f32).abs() < TOL);
         assert!((ky[1] - 0.05).abs() < TOL);
@@ -318,7 +334,7 @@ mod tests {
         let x: Array1<f32> = array![1.0, 2.0, 4.0];
 
         let expected: Array2<f32> = array![[0.0, 1.0, 3.0], [1.0, 0.0, 2.0], [3.0, 2.0, 0.0]];
-        let ans: Array2<f32> = utilities::distance_matrix(&x);
+        let ans: Array2<f32> = numerics::distance_matrix(&x);
         ans.into_iter()
             .zip(expected.iter())
             .for_each(|(a, b)| assert!((a - b).abs() < TOL));
@@ -427,7 +443,7 @@ mod tests {
             ];
             let fields: Vec<Array3<f32>> = spectra
                 .iter()
-                .map(|s| utilities::irfft3d(&mut s.clone()))
+                .map(|s| crate::fft::irfft3d(&mut s.clone()))
                 .collect();
             let refs = [&spectra[0], &spectra[1], &spectra[2]];
             let projected =
@@ -435,7 +451,7 @@ mod tests {
 
             for ((i, j, k), &value) in projected.indexed_iter() {
                 let x = [i as f32 * dx[0], j as f32 * dx[1], k as f32 * dx[2]];
-                let obs = utilities::fourier_observation(refs, dx, x, direction);
+                let obs = constraint_system::fourier_observation(refs, dx, x, direction);
                 assert!(
                     (obs - value).abs() < TOL,
                     "{:?} {:?}: {} vs {}",
@@ -447,7 +463,7 @@ mod tests {
             }
 
             for x in [[0.3_f32, 0.4, 0.9], [0.9, 1.5, 2.2], [1.7, 0.2, 0.1]] {
-                let obs = utilities::fourier_observation(refs, dx, x, direction) as f64;
+                let obs = constraint_system::fourier_observation(refs, dx, x, direction) as f64;
                 let reference: f64 = (0..3)
                     .map(|c| direction[c] as f64 * dft_reference(&fields[c], dx, x))
                     .sum();
@@ -468,29 +484,42 @@ mod tests {
         let dx = [0.5_f32, 0.7, 1.3];
         let spectrum = test_spectrum((6, 6, 4), 0.4);
         let zero = Array3::zeros(spectrum.dim());
-        let field = utilities::irfft3d(&mut spectrum.clone());
+        let field = crate::fft::irfft3d(&mut spectrum.clone());
         let x = [0.77_f32, 1.1, 1.9];
-        let obs = utilities::fourier_observation([&spectrum, &zero, &zero], dx, x, [1.0, 0.0, 0.0]);
+        let obs = constraint_system::fourier_observation(
+            [&spectrum, &zero, &zero],
+            dx,
+            x,
+            [1.0, 0.0, 0.0],
+        );
         let trilinear = periodic_trilinear(&field, dx, x);
         assert!((obs as f64 - trilinear).abs() > 1e-3);
     }
 
     #[test]
     fn test_fourier_observation_matches_aperiodic_extended_field() {
-        let stencil = Stencil::from_params(
-            1.0, 1.0, 4.0, 3.0, 4.0, 4, 3, 4, true, true, true, 0.0, false,
+        let stencil = super::build_stencil(
+            super::config(1.0, 1.0, [4.0, 3.0, 4.0], [4, 3, 4], [true; 3]),
+            0.0,
+            Execution::Serial,
         );
-        let p = &stencil.p;
-        let dx = [p.Lx / p.Nx as f32, p.Ly / p.Ny as f32, p.Lz / p.Nz as f32];
-        let (u_f, v_f, w_f) = stencil.partial_turbulate(0.2, 7, false);
-        let (u, _, w) = stencil.turbulate(0.2, 7, false);
+        let [nx, ny, nz] = stencil.config().grid_shape;
+        let [lx, ly, lz] = stencil.config().box_lengths;
+        let dx = [lx / nx as f32, ly / ny as f32, lz / nz as f32];
+        let (u_f, v_f, w_f) = stencil.generate_velocity_spectra(0.2, 7, Execution::Serial);
+        let (u, _, w) = stencil.generate_turbulence(0.2, 7, Execution::Serial);
         let direction = [0.6_f32, 0.0, 0.8];
 
-        for i in 0..p.Nx {
-            for j in 0..p.Ny {
-                for k in 0..p.Nz {
+        for i in 0..nx {
+            for j in 0..ny {
+                for k in 0..nz {
                     let x = [i as f32 * dx[0], j as f32 * dx[1], k as f32 * dx[2]];
-                    let obs = utilities::fourier_observation([&u_f, &v_f, &w_f], dx, x, direction);
+                    let obs = constraint_system::fourier_observation(
+                        [&u_f, &v_f, &w_f],
+                        dx,
+                        x,
+                        direction,
+                    );
                     let expected = 0.6 * u[[i, j, k]] + 0.8 * w[[i, j, k]];
                     assert!(
                         (obs - expected).abs() < TOL,
@@ -546,23 +575,13 @@ mod generation_baseline {
         let mut all = Vec::new();
         for (aperiodic, n) in GRIDS.iter() {
             for sinc_thres in [0.0, 12.0].iter() {
-                let stencil = Stencil::from_params(
-                    1.5,
-                    2.5,
-                    14.0,
-                    9.0,
-                    7.0,
-                    n[0],
-                    n[1],
-                    n[2],
-                    aperiodic[0],
-                    aperiodic[1],
-                    aperiodic[2],
+                let stencil = super::build_stencil(
+                    super::config(1.5, 2.5, [14.0, 9.0, 7.0], *n, *aperiodic),
                     *sinc_thres,
-                    parallel,
+                    Execution::from(parallel),
                 );
-                let (uf, vf, wf) = stencil.partial_turbulate(0.3, 17, parallel);
-                let (u, v, w) = stencil.turbulate(0.3, 17, parallel);
+                let (uf, vf, wf) = stencil.generate_velocity_spectra(0.3, 17, parallel.into());
+                let (u, v, w) = stencil.generate_turbulence(0.3, 17, parallel.into());
                 let mut row = [0.0; 12];
                 let parts = [
                     complex(&uf),
@@ -706,14 +725,14 @@ mod generation_baseline {
             let field = Array3::from_shape_fn((nx, ny, nz), |(i, j, k)| {
                 ((i * 31 + j * 17 + k * 7) % 13) as f32 - 6.0 + 0.1 * i as f32
             });
-            let serial = utilities::Execution::Serial.rfft3d(&mut field.clone());
-            let parallel = utilities::Execution::Parallel.rfft3d(&mut field.clone());
+            let serial = Execution::Serial.rfft3d(&mut field.clone());
+            let parallel = Execution::Parallel.rfft3d(&mut field.clone());
             assert_eq!(serial.dim(), (nx, ny, nz / 2 + 1));
             for (a, b) in serial.iter().zip(parallel.iter()) {
                 assert!((a - b).norm() < 1e-4);
             }
-            let back = utilities::irfft3d(&mut serial.clone());
-            let back_par = utilities::Execution::Parallel.irfft3d(&mut serial.clone());
+            let back = crate::fft::irfft3d(&mut serial.clone());
+            let back_par = Execution::Parallel.irfft3d(&mut serial.clone());
             for ((a, b), c) in field.iter().zip(back.iter()).zip(back_par.iter()) {
                 assert!((a - b).abs() < 1e-4 && (a - c).abs() < 1e-4);
             }
@@ -724,7 +743,8 @@ mod generation_baseline {
 /// The discrete spectrum of generated fields: Hermitian boundary planes and the
 /// covariance `ae (2 pi)^3 / V N^2 Phi(k)` of every mode of the real field.
 mod discrete_spectrum {
-    use crate::utilities::{freq_components, irfft3d, Execution};
+    use crate::fft::irfft3d;
+    use crate::stencil::freq_components;
     use crate::*;
     use ndarray::prelude::*;
     use numpy::Complex32;
@@ -742,20 +762,10 @@ mod discrete_spectrum {
     ];
 
     fn stencil(n: [usize; 3], aperiodic: [bool; 3], sinc_thres: f32) -> Stencil {
-        Stencil::from_params(
-            1.5,
-            2.5,
-            14.0,
-            9.0,
-            7.0,
-            n[0],
-            n[1],
-            n[2],
-            aperiodic[0],
-            aperiodic[1],
-            aperiodic[2],
+        super::build_stencil(
+            super::config(1.5, 2.5, [14.0, 9.0, 7.0], n, aperiodic),
             sinc_thres,
-            false,
+            Execution::Serial,
         )
     }
 
@@ -774,7 +784,7 @@ mod discrete_spectrum {
     }
 
     fn spectra(stencil: &Stencil, seed: u64, parallel: bool) -> [Array3<Complex32>; 3] {
-        let (u, v, w) = stencil.partial_turbulate(AE, seed, parallel);
+        let (u, v, w) = stencil.generate_velocity_spectra(AE, seed, parallel.into());
         [u, v, w]
     }
 
@@ -841,9 +851,9 @@ mod discrete_spectrum {
     fn spectrum_is_divergence_free_away_from_nyquist() {
         for &(n, aperiodic) in GRIDS.iter() {
             let stencil = stencil(n, aperiodic, 0.0);
-            let [nx, ny, nz] = stencil.p.extended_shape();
-            let [lx, ly, lz] = stencil.p.extended_lengths();
-            let (kx, ky, kz) = freq_components(lx, ly, lz, nx, ny, nz);
+            let [nx, ny, nz] = stencil.config().extended_shape();
+            let [lx, ly, lz] = stencil.config().extended_lengths();
+            let (kx, ky, kz) = freq_components([lx, ly, lz], [nx, ny, nz]);
             let [u, v, w] = spectra(&stencil, 5, false);
             let scale = peak(&u).max(peak(&v)).max(peak(&w));
             for ((i, j, k), &a) in u.indexed_iter() {
@@ -886,8 +896,8 @@ mod discrete_spectrum {
     /// conjugate partner, which only differs from `D D^T` at Nyquist aliases.
     fn target(stencil: &Stencil, a: usize, b: usize) -> Array3<f64> {
         let c = stencil.spectral_covariance_grid(a, b);
-        let [nx, ny, nz] = stencil.p.extended_shape();
-        let volume: f32 = stencil.p.extended_lengths().iter().product();
+        let [nx, ny, nz] = stencil.config().extended_shape();
+        let volume: f32 = stencil.config().extended_lengths().iter().product();
         let n = (nx * ny * nz) as f64;
         let scale = AE as f64 * (2.0 * std::f64::consts::PI).powi(3) / volume as f64 * n * n;
         let nzh = nz / 2 + 1;
@@ -986,8 +996,8 @@ mod discrete_spectrum {
         let seeds = 100;
         for &(n, aperiodic) in GRIDS.iter() {
             let stencil = stencil(n, aperiodic, 12.0);
-            let [nx, ny, nz] = stencil.p.extended_shape();
-            let volume: f32 = stencil.p.extended_lengths().iter().product();
+            let [nx, ny, nz] = stencil.config().extended_shape();
+            let volume: f32 = stencil.config().extended_lengths().iter().product();
             let n_total = (nx * ny * nz) as f64;
             let scale = AE as f64 * (2.0 * std::f64::consts::PI).powi(3) / volume as f64 * n_total;
             let lags = [[0, 0, 0], [1, 0, 0], [0, 1, 1]];
@@ -1072,11 +1082,13 @@ mod discrete_spectrum {
     /// conditional covariance (over seeds).
     #[test]
     fn constrained_field_has_the_conditional_mean_and_covariance() {
-        let stencil = Stencil::from_params(
-            3.0, 2.5, 6.0, 4.0, 4.0, 6, 4, 4, true, true, true, 12.0, false,
+        let stencil = super::build_stencil(
+            super::config(3.0, 2.5, [6.0, 4.0, 4.0], [6, 4, 4], [true; 3]),
+            12.0,
+            Execution::Serial,
         );
-        let [nx, ny, nz] = stencil.p.extended_shape();
-        let volume: f32 = stencil.p.extended_lengths().iter().product();
+        let [nx, ny, nz] = stencil.config().extended_shape();
+        let volume: f32 = stencil.config().extended_lengths().iter().product();
         let scale = AE as f64 * (2.0 * std::f64::consts::PI).powi(3) / volume as f64
             * (nx * ny * nz) as f64;
         // Covariance `E[u_a(x) u_b(y)] = kernel[a][b](x - y)` without the mean mode.
@@ -1114,11 +1126,20 @@ mod discrete_spectrum {
             let constraints = (0..4)
                 .map(|i| {
                     let x = nodes[i].map(|v| v as f32);
-                    WindConstraint::new(x, directions[i], values[i]).unwrap()
+                    Constraint::new(x, directions[i], values[i]).unwrap()
                 })
                 .collect();
-            ConstrainedStencil::try_new_with_observations(stencil.clone(), constraints, 0.0, 0.0, 0)
-                .unwrap()
+            ConstrainedStencil::try_new(
+                stencil.clone(),
+                constraints,
+                ConstraintOptions {
+                    correlation_threshold: 0.0,
+                    spectral_compression_target: 0.0,
+                    refinement_iterations: 0,
+                },
+                Execution::Parallel,
+            )
+            .unwrap()
         };
 
         let obs_cov = |a: usize, x: [usize; 3], j: usize| -> f64 {
@@ -1138,7 +1159,7 @@ mod discrete_spectrum {
             })
             .collect();
         let weights = solve(matrix.clone(), values.iter().map(|&v| v as f64).collect());
-        let (p, q, r) = (stencil.p.Nx, stencil.p.Ny, stencil.p.Nz);
+        let [p, q, r] = stencil.config().grid_shape;
         let mut mean = vec![Array3::<f64>::zeros((p, q, r)); 3];
         let mut variance = vec![Array3::<f64>::zeros((p, q, r)); 3];
         let mut uw = Array3::<f64>::zeros((p, q, r));
@@ -1161,8 +1182,8 @@ mod discrete_spectrum {
 
         let constrained = build(values);
         let zero = build([0.0; 4]);
-        let (u, v, w) = constrained.turbulate(AE, 11, false);
-        let (u0, v0, w0) = zero.turbulate(AE, 11, false);
+        let (u, v, w) = constrained.generate_turbulence(AE, 11, Execution::Serial);
+        let (u0, v0, w0) = zero.generate_turbulence(AE, 11, Execution::Serial);
         let peak = mean
             .iter()
             .flat_map(|m| m.iter())
@@ -1184,7 +1205,7 @@ mod discrete_spectrum {
         let seeds = 400;
         let mut sums = vec![vec![0.0; seeds]; 4];
         for seed in 0..seeds {
-            let (u, v, w) = constrained.turbulate(AE, seed as u64, false);
+            let (u, v, w) = constrained.generate_turbulence(AE, seed as u64, Execution::Serial);
             let fields = [u, v, w];
             for (x, _) in fields[0].indexed_iter() {
                 let r: Vec<f64> = (0..3).map(|a| fields[a][x] as f64 - mean[a][x]).collect();

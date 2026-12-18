@@ -1,14 +1,21 @@
-use crate::utilities;
-use crate::Tensors::*;
-use crate::{ConstrainedStencil, Stencil, WindConstraint};
-use ndarray::{Array1, Array3};
+//! Python bindings. The extension keeps its established keyword names, which
+//! are not snake_case (`L`, `Nx`, `K`), so naming lints are off for this module.
+#![allow(non_snake_case)]
+
+use crate::numerics;
+use crate::stencil;
+use crate::tensors::*;
+use crate::{
+    ConstrainedStencil, Constraint, ConstraintOptions, Execution, Stencil, StencilConfig,
+};
+use ndarray::Array1;
 use numpy::{
     Complex32, PyArray1, PyArray2, PyArray3, PyReadonlyArray1, PyReadonlyArray2, ToPyArray,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
-fn parse_wind_constraints(constraints: PyReadonlyArray2<'_, f32>) -> PyResult<Vec<WindConstraint>> {
+fn parse_constraints(constraints: PyReadonlyArray2<'_, f32>) -> PyResult<Vec<Constraint>> {
     let rows = constraints.as_array();
     let columns = rows.ncols();
     if columns != 4 && columns != 7 {
@@ -25,16 +32,39 @@ fn parse_wind_constraints(constraints: PyReadonlyArray2<'_, f32>) -> PyResult<Ve
             } else {
                 ([row[3], row[4], row[5]], row[6])
             };
-            WindConstraint::new([row[0], row[1], row[2]], direction, value)
+            Constraint::new([row[0], row[1], row[2]], direction, value)
                 .map_err(PyValueError::new_err)
         })
         .collect()
 }
 
+#[allow(clippy::too_many_arguments)]
+fn stencil_config(
+    L: f32,
+    gamma: f32,
+    Lx: f32,
+    Ly: f32,
+    Lz: f32,
+    Nx: usize,
+    Ny: usize,
+    Nz: usize,
+    aperiodic_x: bool,
+    aperiodic_y: bool,
+    aperiodic_z: bool,
+) -> StencilConfig {
+    StencilConfig {
+        length_scale: L,
+        gamma,
+        box_lengths: [Lx, Ly, Lz],
+        grid_shape: [Nx, Ny, Nz],
+        aperiodic_axes: [aperiodic_x, aperiodic_y, aperiodic_z],
+    }
+}
+
 #[pyclass]
 struct RustStencil {
     stencil: Stencil,
-    parallel: bool,
+    execution: Execution,
 }
 
 #[pyclass]
@@ -45,6 +75,7 @@ struct RustConstrainedStencil {
 #[pymethods]
 impl RustStencil {
     #[new]
+    #[allow(clippy::too_many_arguments)]
     fn __new__(
         L: f32,
         gamma: f32,
@@ -60,24 +91,24 @@ impl RustStencil {
         parallel: bool,
         sinc_thres: f32,
     ) -> PyResult<Self> {
+        let execution = Execution::from(parallel);
+        let config = stencil_config(
+            L,
+            gamma,
+            Lx,
+            Ly,
+            Lz,
+            Nx,
+            Ny,
+            Nz,
+            aperiodic_x,
+            aperiodic_y,
+            aperiodic_z,
+        );
         Ok(RustStencil {
-            stencil: Stencil::try_from_params(
-                L,
-                gamma,
-                Lx,
-                Ly,
-                Lz,
-                Nx,
-                Ny,
-                Nz,
-                aperiodic_x,
-                aperiodic_y,
-                aperiodic_z,
-                sinc_thres,
-                parallel,
-            )
-            .map_err(PyValueError::new_err)?,
-            parallel,
+            stencil: Stencil::try_new(config, sinc_thres, execution)
+                .map_err(PyValueError::new_err)?,
+            execution,
         })
     }
     fn constrain<'py>(
@@ -88,14 +119,16 @@ impl RustStencil {
         spectral_compression_target: f64,
         refinement_iterations: usize,
     ) -> PyResult<RustConstrainedStencil> {
-        let constraints_new = parse_wind_constraints(constraints)?;
-        let stencil = ConstrainedStencil::try_new_with_observations_and_parallel(
+        let constraints = parse_constraints(constraints)?;
+        let stencil = ConstrainedStencil::try_new(
             self.stencil.clone(),
-            constraints_new,
-            corr_thres,
-            spectral_compression_target,
-            refinement_iterations,
-            self.parallel,
+            constraints,
+            ConstraintOptions {
+                correlation_threshold: corr_thres,
+                spectral_compression_target,
+                refinement_iterations,
+            },
+            self.execution,
         )
         .map_err(PyValueError::new_err)?;
         Ok(RustConstrainedStencil { stencil })
@@ -111,8 +144,7 @@ impl RustStencil {
         Bound<'py, PyArray3<f32>>,
         Bound<'py, PyArray3<f32>>,
     ) {
-        let (U_f, V_f, W_f): (Array3<f32>, Array3<f32>, Array3<f32>) =
-            self.stencil.turbulate(ae, seed, parallel);
+        let (U_f, V_f, W_f) = self.stencil.generate_turbulence(ae, seed, parallel.into());
 
         (U_f.to_pyarray(py), V_f.to_pyarray(py), W_f.to_pyarray(py))
     }
@@ -125,7 +157,7 @@ impl RustStencil {
         Bound<'py, PyArray1<f32>>,
         Bound<'py, PyArray1<f32>>,
     ) {
-        let (x, y, z) = self.stencil.p.get_axes();
+        let (x, y, z) = self.stencil.config().axes();
 
         (x.to_pyarray(py), y.to_pyarray(py), z.to_pyarray(py))
     }
@@ -140,8 +172,9 @@ impl RustStencil {
         Bound<'py, PyArray3<Complex32>>,
         Bound<'py, PyArray3<Complex32>>,
     ) {
-        let (U_f, V_f, W_f): (Array3<Complex32>, Array3<Complex32>, Array3<Complex32>) =
-            self.stencil.partial_turbulate(ae, seed, parallel);
+        let (U_f, V_f, W_f) = self
+            .stencil
+            .generate_velocity_spectra(ae, seed, parallel.into());
 
         (U_f.to_pyarray(py), V_f.to_pyarray(py), W_f.to_pyarray(py))
     }
@@ -155,9 +188,7 @@ impl RustStencil {
         Bound<'py, PyArray3<f32>>,
         Bound<'py, PyArray3<f32>>,
     ) {
-        let (Ruu_f, Rvv_f, Rww_f, Ruw_f) = &self
-            .stencil
-            .spectral_component_grids_with_parallel(self.parallel);
+        let (Ruu_f, Rvv_f, Rww_f, Ruw_f) = &self.stencil.spectral_component_grids(self.execution);
 
         (
             Ruu_f.to_pyarray(py),
@@ -176,7 +207,7 @@ impl RustStencil {
         Bound<'py, PyArray3<f32>>,
         Bound<'py, PyArray3<f32>>,
     ) {
-        let (Ruu, Rvv, Rww, Ruw) = &self.stencil.correlation_grids_with_parallel(self.parallel);
+        let (Ruu, Rvv, Rww, Ruw) = &self.stencil.correlation_grids(self.execution);
 
         (
             Ruu.to_pyarray(py),
@@ -197,8 +228,7 @@ impl RustStencil {
         Bound<'py, PyArray3<numpy::Complex32>>,
         Bound<'py, PyArray3<numpy::Complex32>>,
     ) {
-        let (imp_uu, imp_vv, imp_ww, imp_uw) =
-            &self.stencil.spectral_impulses_with_parallel(self.parallel);
+        let (imp_uu, imp_vv, imp_ww, imp_uw) = &self.stencil.spectral_impulses(self.execution);
 
         (
             imp_uu.kx.to_pyarray(py),
@@ -215,8 +245,8 @@ impl RustStencil {
 #[pymethods]
 impl RustConstrainedStencil {
     #[new]
+    #[allow(clippy::too_many_arguments)]
     fn __new__<'py>(
-        // py: Python<'py>,
         L: f32,
         gamma: f32,
         Lx: f32,
@@ -235,8 +265,9 @@ impl RustConstrainedStencil {
         refinement_iterations: usize,
         sinc_thres: f32,
     ) -> PyResult<Self> {
-        let constraints_new = parse_wind_constraints(constraints)?;
-        let stencil = Stencil::try_from_params(
+        let constraints = parse_constraints(constraints)?;
+        let execution = Execution::from(parallel);
+        let config = stencil_config(
             L,
             gamma,
             Lx,
@@ -248,17 +279,17 @@ impl RustConstrainedStencil {
             aperiodic_x,
             aperiodic_y,
             aperiodic_z,
-            sinc_thres,
-            parallel,
-        )
-        .and_then(|stencil| {
-            ConstrainedStencil::try_new_with_observations_and_parallel(
+        );
+        let stencil = Stencil::try_new(config, sinc_thres, execution).and_then(|stencil| {
+            ConstrainedStencil::try_new(
                 stencil,
-                constraints_new,
-                corr_thres,
-                spectral_compression_target,
-                refinement_iterations,
-                parallel,
+                constraints,
+                ConstraintOptions {
+                    correlation_threshold: corr_thres,
+                    spectral_compression_target,
+                    refinement_iterations,
+                },
+                execution,
             )
         })
         .map_err(PyValueError::new_err)?;
@@ -276,7 +307,7 @@ impl RustConstrainedStencil {
         Bound<'py, PyArray3<f32>>,
         Bound<'py, PyArray3<f32>>,
     ) {
-        let (U, V, W) = self.stencil.turbulate(ae, seed, parallel);
+        let (U, V, W) = self.stencil.generate_turbulence(ae, seed, parallel.into());
         (U.to_pyarray(py), V.to_pyarray(py), W.to_pyarray(py))
     }
 
@@ -287,7 +318,10 @@ impl RustConstrainedStencil {
         seed: u64,
         parallel: bool,
     ) -> Bound<'py, PyArray1<f64>> {
-        PyArray1::from_vec(py, self.stencil.constraint_errors(ae, seed, parallel))
+        PyArray1::from_vec(
+            py,
+            self.stencil.constraint_errors(ae, seed, parallel.into()),
+        )
     }
 
     fn get_axes<'py>(
@@ -298,7 +332,7 @@ impl RustConstrainedStencil {
         Bound<'py, PyArray1<f32>>,
         Bound<'py, PyArray1<f32>>,
     ) {
-        let (x, y, z) = self.stencil.stencil.p.get_axes();
+        let (x, y, z) = self.stencil.stencil.config().axes();
         (x.to_pyarray(py), y.to_pyarray(py), z.to_pyarray(py))
     }
 
@@ -331,7 +365,7 @@ pub fn mannrs(m: &Bound<'_, PyModule>) -> PyResult<()> {
         Bound<'py, PyArray1<f32>>,
     ) {
         let (f_x, f_y, f_z): (Array1<f32>, Array1<f32>, Array1<f32>) =
-            utilities::freq_components(Lx, Ly, Lz, Nx, Ny, Nz);
+            stencil::freq_components([Lx, Ly, Lz], [Nx, Ny, Nz]);
         (f_x.to_pyarray(py), f_y.to_pyarray(py), f_z.to_pyarray(py))
     }
 
@@ -342,8 +376,8 @@ pub fn mannrs(m: &Bound<'_, PyModule>) -> PyResult<()> {
         ae: f32,
         L: f32,
     ) -> Bound<'py, PyArray2<f32>> {
-        Isotropic::from_params(ae, L)
-            .tensor(&K.as_slice().unwrap())
+        IsotropicTensor::new(ae, L)
+            .tensor(K.as_slice().unwrap())
             .to_pyarray(py)
     }
 
@@ -354,8 +388,8 @@ pub fn mannrs(m: &Bound<'_, PyModule>) -> PyResult<()> {
         ae: f32,
         L: f32,
     ) -> Bound<'py, PyArray2<f32>> {
-        Isotropic::from_params(ae, L)
-            .decomp(&K.as_slice().unwrap())
+        IsotropicTensor::new(ae, L)
+            .decomp(K.as_slice().unwrap())
             .to_pyarray(py)
     }
     #[pyfn(m)]
@@ -366,8 +400,8 @@ pub fn mannrs(m: &Bound<'_, PyModule>) -> PyResult<()> {
         L: f32,
         gamma: f32,
     ) -> Bound<'py, PyArray2<f32>> {
-        Sheared::from_params(ae, L, gamma)
-            .tensor(&K.as_slice().unwrap())
+        MannTensor::new(ae, L, gamma)
+            .tensor(K.as_slice().unwrap())
             .to_pyarray(py)
     }
 
@@ -379,11 +413,12 @@ pub fn mannrs(m: &Bound<'_, PyModule>) -> PyResult<()> {
         L: f32,
         gamma: f32,
     ) -> Bound<'py, PyArray2<f32>> {
-        Sheared::from_params(ae, L, gamma)
-            .decomp(&K.as_slice().unwrap())
+        MannTensor::new(ae, L, gamma)
+            .decomp(K.as_slice().unwrap())
             .to_pyarray(py)
     }
     #[pyfn(m)]
+    #[allow(clippy::too_many_arguments)]
     fn sheared_sinc_f32<'py>(
         py: Python<'py>,
         K: PyReadonlyArray1<'py, f32>,
@@ -395,11 +430,12 @@ pub fn mannrs(m: &Bound<'_, PyModule>) -> PyResult<()> {
         tol: f32,
         min_depth: u64,
     ) -> Bound<'py, PyArray2<f32>> {
-        ShearedSinc::from_params(ae, L, gamma, Ly, Lz, tol, min_depth)
-            .tensor(&K.as_slice().unwrap())
+        SincCorrectedMannTensor::new(ae, L, gamma, Ly, Lz, tol, min_depth)
+            .tensor(K.as_slice().unwrap())
             .to_pyarray(py)
     }
     #[pyfn(m)]
+    #[allow(clippy::too_many_arguments)]
     fn sheared_sinc_info_f32<'py>(
         py: Python<'py>,
         K: PyReadonlyArray1<'py, f32>,
@@ -411,13 +447,14 @@ pub fn mannrs(m: &Bound<'_, PyModule>) -> PyResult<()> {
         tol: f32,
         min_depth: u64,
     ) -> (Bound<'py, PyArray2<f32>>, u64) {
-        let (out, neval) = ShearedSinc::from_params(ae, L, gamma, Ly, Lz, tol, min_depth)
-            .tensor_info(&K.as_slice().unwrap());
+        let (out, neval) = SincCorrectedMannTensor::new(ae, L, gamma, Ly, Lz, tol, min_depth)
+            .tensor_info(K.as_slice().unwrap());
 
         (out.to_pyarray(py), neval)
     }
 
     #[pyfn(m)]
+    #[allow(clippy::too_many_arguments)]
     fn sheared_sinc_sqrt_f32<'py>(
         py: Python<'py>,
         K: PyReadonlyArray1<'py, f32>,
@@ -429,8 +466,8 @@ pub fn mannrs(m: &Bound<'_, PyModule>) -> PyResult<()> {
         tol: f32,
         min_depth: u64,
     ) -> Bound<'py, PyArray2<f32>> {
-        ShearedSinc::from_params(ae, L, gamma, Ly, Lz, tol, min_depth)
-            .decomp(&K.as_slice().unwrap())
+        SincCorrectedMannTensor::new(ae, L, gamma, Ly, Lz, tol, min_depth)
+            .decomp(K.as_slice().unwrap())
             .to_pyarray(py)
     }
 
@@ -439,7 +476,7 @@ pub fn mannrs(m: &Bound<'_, PyModule>) -> PyResult<()> {
         py: Python<'py>,
         x: PyReadonlyArray1<'py, f32>,
     ) -> Bound<'py, PyArray2<f32>> {
-        utilities::distance_matrix(&x.as_array().to_owned()).to_pyarray(py)
+        numerics::distance_matrix(&x.as_array().to_owned()).to_pyarray(py)
     }
 
     #[pyfn(m)]

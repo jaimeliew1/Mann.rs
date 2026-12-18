@@ -14,10 +14,10 @@ use ndarray::prelude::*;
 use numpy::{Complex32, Complex64};
 use rayon::prelude::*;
 
-use crate::constrained::WindConstraint;
-use crate::spectral_impulse::{kernel_index, Mode, RetainedSpectrum};
-use crate::unconstrained::StencilParams;
-use crate::utilities::{axis_phase, irfft3d, Execution};
+use crate::constraints::Constraint;
+use crate::fft::{irfft3d, Execution};
+use crate::spectral_support::{kernel_index, Mode, RetainedSpectrum};
+use crate::stencil::StencilConfig;
 
 /// Positions within this many grid spacings of a grid node are snapped to it.
 const ALIGNMENT_TOLERANCE: f64 = 1e-4;
@@ -31,20 +31,22 @@ pub struct Observation {
     pub value: f64,
 }
 
-/// Validates the constraints and resolves them onto the grid of `params`.
+/// Validates the constraints and resolves them onto the grid of `config`.
 pub fn observations(
-    params: &StencilParams,
-    constraints: &[WindConstraint],
+    config: &StencilConfig,
+    constraints: &[Constraint],
 ) -> Result<Vec<Observation>, String> {
-    let dx = params.spacing();
-    let box_size = [params.Nx, params.Ny, params.Nz];
+    let dx = config.spacing();
+    let box_size = config.grid_shape;
     constraints
         .iter()
         .enumerate()
         .map(|(index, c)| {
             let norm = c.direction.iter().map(|v| (v * v) as f64).sum::<f64>().sqrt();
-            let finite = [c.x, c.y, c.z, c.value]
+            let finite = c
+                .position
                 .iter()
+                .chain(&[c.value])
                 .chain(&c.direction)
                 .all(|v| v.is_finite());
             if !finite || norm == 0.0 {
@@ -56,9 +58,9 @@ pub fn observations(
             let mut grid_position = [0.0; 3];
             let mut grid_index = [0; 3];
             let mut aligned = true;
-            for (axis, (name, x)) in [("x", c.x), ("y", c.y), ("z", c.z)].iter().enumerate() {
+            for (axis, (name, x)) in ["x", "y", "z"].iter().zip(c.position).enumerate() {
                 let max = (box_size[axis] - 1) as f64;
-                let mut u = *x as f64 / dx[axis] as f64;
+                let mut u = x as f64 / dx[axis] as f64;
                 if u < -ALIGNMENT_TOLERANCE || u > max + ALIGNMENT_TOLERANCE {
                     return Err(format!(
                         "constraint {index}: {name} coordinate {x} is outside the grid domain [0, {}]",
@@ -83,21 +85,132 @@ pub fn observations(
         .collect()
 }
 
+/// Spectral factor `exp(+2 pi i m u / N)` of signed mode `m` along an axis of
+/// `N` samples, for a position `u` in grid units (`x / dx`).
+///
+/// `irfft3d` is the unnormalized-forward / `1/N` inverse transform, so the
+/// phase sign is `+`. The Nyquist mode of an even `N` has no unique sign, so it
+/// is split evenly between `+N/2` and `-N/2` (factor `cos`), which equals the
+/// grid value `(-1)^n` at grid points. Integer `u` is reduced modulo `N` in
+/// integer arithmetic.
+///
+/// Probe-volume weights multiply these factors without changing the solve.
+pub fn axis_phase(n: usize, mode: i64, u: f64) -> Complex64 {
+    let turns = if u == u.round() {
+        (mode * u as i64).rem_euclid(n as i64) as f64 / n as f64
+    } else {
+        mode as f64 * u / n as f64
+    };
+    let angle = 2.0 * std::f64::consts::PI * turns;
+    if 2 * mode.unsigned_abs() as usize == n {
+        Complex64::new(angle.cos(), 0.0)
+    } else {
+        Complex64::from_polar(1.0, angle)
+    }
+}
+
+/// Evaluates `direction . u(position)` of the continuous Fourier
+/// reconstruction of the real field that `irfft3d` produces from the half
+/// spectra `u_f` (`(Nx, Ny, Nz/2 + 1)`, one per component). `position` is in
+/// grid units (`x / dx`), so a mode `m` along an axis of `N` samples is
+/// `m / (N dx)`.
+///
+/// Real output is the real part of the half-spectrum sum. The conjugate half in
+/// z is counted by weight 2, except for the zero and Nyquist modes. The
+/// imaginary part of the zero and Nyquist z-planes is discarded by the c2r
+/// transform and so by this sum. At grid points this equals the `irfft3d`
+/// output.
+#[cfg(test)]
+pub fn fourier_observation_grid(
+    u_f: [&Array3<Complex32>; 3],
+    position: [f64; 3],
+    direction: [f64; 3],
+) -> f64 {
+    fourier_observation_grid_with_execution(u_f, position, direction, Execution::Parallel)
+}
+
+/// [`fourier_observation_grid`] with a choice of serial or parallel summation.
+pub fn fourier_observation_grid_with_execution(
+    u_f: [&Array3<Complex32>; 3],
+    position: [f64; 3],
+    direction: [f64; 3],
+    execution: Execution,
+) -> f64 {
+    let (nx, ny, nzh) = u_f[0].dim();
+    let nz = 2 * (nzh - 1);
+    let signed = |i: usize, n: usize| {
+        if i <= (n - 1) / 2 {
+            i as i64
+        } else {
+            i as i64 - n as i64
+        }
+    };
+    let fx: Vec<Complex64> = (0..nx)
+        .map(|i| axis_phase(nx, signed(i, nx), position[0]))
+        .collect();
+    let fy: Vec<Complex64> = (0..ny)
+        .map(|i| axis_phase(ny, signed(i, ny), position[1]))
+        .collect();
+    let fz: Vec<Complex64> = (0..nzh)
+        .map(|i| {
+            axis_phase(nz, i as i64, position[2]) * if i == 0 || 2 * i == nz { 1.0 } else { 2.0 }
+        })
+        .collect();
+    let [d0, d1, d2] = direction;
+
+    let slab = |ix| {
+        let mut slab = Complex64::new(0.0, 0.0);
+        for iy in 0..ny {
+            let mut row = Complex64::new(0.0, 0.0);
+            for iz in 0..nzh {
+                let (a, b, c) = (
+                    u_f[0][[ix, iy, iz]],
+                    u_f[1][[ix, iy, iz]],
+                    u_f[2][[ix, iy, iz]],
+                );
+                let re = d0 * a.re as f64 + d1 * b.re as f64 + d2 * c.re as f64;
+                let im = d0 * a.im as f64 + d1 * b.im as f64 + d2 * c.im as f64;
+                row += Complex64::new(re, im) * fz[iz];
+            }
+            slab += row * fy[iy];
+        }
+        slab * fx[ix]
+    };
+    let total: Complex64 = match execution {
+        Execution::Serial => (0..nx).map(slab).sum(),
+        Execution::Parallel => (0..nx).into_par_iter().map(slab).sum(),
+    };
+    total.re / (nx * ny * nz) as f64
+}
+
+/// [`fourier_observation_grid`] with `position` and the grid spacing `dx` in
+/// physical units.
+#[cfg(test)]
+pub fn fourier_observation(
+    u_f: [&Array3<Complex32>; 3],
+    dx: [f32; 3],
+    position: [f32; 3],
+    direction: [f32; 3],
+) -> f32 {
+    let grid = [0, 1, 2].map(|a| position[a] as f64 / dx[a] as f64);
+    fourier_observation_grid(u_f, grid, direction.map(f64::from)) as f32
+}
+
 /// Per-axis spectral factors `exp(+2 pi i k.x)` of an observation on the
 /// retained modes.
 #[derive(Clone)]
-pub struct Phases {
+pub struct ObservationPhases {
     pub x: Vec<Complex64>,
     pub y: Vec<Complex64>,
     pub z: Vec<Complex64>,
 }
 
-impl Phases {
+impl ObservationPhases {
     pub fn new(spectrum: &RetainedSpectrum, u: [f64; 3]) -> Self {
         let axis = |modes: &[Mode], n: usize, u: f64| -> Vec<Complex64> {
             modes.iter().map(|m| axis_phase(n, m.signed, u)).collect()
         };
-        Phases {
+        ObservationPhases {
             x: axis(&spectrum.x, spectrum.shape[0], u[0]),
             y: axis(&spectrum.y, spectrum.shape[1], u[1]),
             z: axis(&spectrum.z, spectrum.shape[2], u[2]),

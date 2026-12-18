@@ -1,34 +1,26 @@
-use crate::constraint_system::{observations, Factorization, Observation, PairEvaluator, Phases};
-use crate::spectral_impulse::{
-    combined_window, kernel_index, threshold_for_compression, RetainedSpectrum, SliceMaxima,
+use crate::constraint_system::{
+    fourier_observation_grid_with_execution, observations, Factorization, Observation,
+    ObservationPhases, PairEvaluator,
 };
-use crate::unconstrained::Stencil;
-#[cfg(test)]
-use crate::utilities::fourier_observation_grid;
-use crate::utilities::{fourier_observation_grid_with_execution, Execution};
+use crate::fft::Execution;
+use crate::spectral_support::{build_retained_spectrum, kernel_index, RetainedSpectrum};
+use crate::stencil::{Stencil, VelocityComponents};
 
 use ndarray::prelude::*;
 use numpy::{Complex32, Complex64};
 use rayon::prelude::*;
 
-#[derive(Debug)]
-pub struct Constraint {
-    pub x: f32,
-    pub y: f32,
-    pub z: f32,
-    pub u: f32,
-}
-
+/// The scalar projection `direction . u(position) = value` of the velocity
+/// field at a point.
 #[derive(Clone, Debug)]
-pub struct WindConstraint {
-    pub x: f32,
-    pub y: f32,
-    pub z: f32,
+pub struct Constraint {
+    pub position: [f32; 3],
+    /// A unit vector.
     pub direction: [f32; 3],
     pub value: f32,
 }
 
-impl WindConstraint {
+impl Constraint {
     /// Builds the constraint `direction . u(position) = value`, rescaling so
     /// that `direction` is a unit vector (`value` is scaled with it, which
     /// leaves the constraint unchanged).
@@ -45,10 +37,8 @@ impl WindConstraint {
         if norm == 0.0 {
             return Err("constraint direction must be nonzero".to_string());
         }
-        Ok(WindConstraint {
-            x: position[0],
-            y: position[1],
-            z: position[2],
+        Ok(Constraint {
+            position,
             direction: direction.map(|c| c / norm),
             value: value / norm,
         })
@@ -71,8 +61,8 @@ impl WindConstraint {
 
     /// Line-of-sight projection `n . u(position) = value` of a beam pointing
     /// outward from the lidar, with azimuth measured from `+x` toward `+y` and
-    /// elevation above horizontal. A radial velocity that is positive toward
-    /// the instrument must be negated by the caller.
+    /// elevation above horizontal, both in radians. A radial velocity that is
+    /// positive toward the instrument must be negated by the caller.
     pub fn los_az_el(
         position: [f32; 3],
         azimuth_rad: f32,
@@ -85,8 +75,18 @@ impl WindConstraint {
     }
 }
 
-/// Default number of refinement passes per realization.
-pub const DEFAULT_REFINEMENT_ITERATIONS: usize = 5;
+/// How the constraint system is solved and applied.
+#[derive(Clone, Debug)]
+pub struct ConstraintOptions {
+    /// `0` solves the dense system. A positive value drops matrix entries
+    /// `|A_ij| <= correlation_threshold` for a sparse solve, which is rarely
+    /// cheaper for correlated turbulence and leaves a residual.
+    pub correlation_threshold: f32,
+    /// Fraction of the spectral support to discard, in `[0, 1)`.
+    pub spectral_compression_target: f64,
+    /// Refinement passes per realization for constraints off the grid nodes.
+    pub refinement_iterations: usize,
+}
 
 /// Constrains a Mann turbulence field to prescribed velocity projections.
 ///
@@ -102,13 +102,13 @@ pub const DEFAULT_REFINEMENT_ITERATIONS: usize = 5;
 /// exact response of the correction (zero passes is plain interpolation).
 pub struct ConstrainedStencil {
     pub stencil: Stencil,
-    pub constraints: Vec<WindConstraint>,
+    pub constraints: Vec<Constraint>,
     observations: Vec<Observation>,
     spectrum: RetainedSpectrum,
     system: Factorization,
     /// Constraints summed spectrally, with their phases.
     direct: Vec<usize>,
-    phases: Vec<Option<Phases>>,
+    phases: Vec<Option<ObservationPhases>>,
     /// Constraints on grid nodes, transformed together with one FFT.
     fft: Vec<usize>,
     /// Refinement passes per realization for constraints off the grid nodes.
@@ -120,91 +120,43 @@ pub struct ConstrainedStencil {
 }
 
 impl ConstrainedStencil {
-    pub fn new(
+    /// Builds the constraint system with serial or parallel matrix assembly
+    /// and factorization.
+    pub fn try_new(
         stencil: Stencil,
         constraints: Vec<Constraint>,
-        corr_thres: f32,
-        spectral_compression_target: f64,
-    ) -> Self {
-        let observations = constraints
-            .into_iter()
-            .map(|c| WindConstraint::u([c.x, c.y, c.z], c.u))
-            .collect::<Result<_, _>>()
-            .expect("invalid constraint");
-        Self::try_new_with_observations(
-            stencil,
-            observations,
-            corr_thres,
-            spectral_compression_target,
-            DEFAULT_REFINEMENT_ITERATIONS,
-        )
-        .expect("invalid constrained stencil")
-    }
-
-    /// `corr_thres = 0` solves the dense system. A positive value drops
-    /// matrix entries `|A_ij| <= corr_thres` for a sparse solve, which is
-    /// rarely cheaper for correlated turbulence and leaves a residual.
-    pub fn try_new_with_observations(
-        stencil: Stencil,
-        constraints: Vec<WindConstraint>,
-        corr_thres: f32,
-        spectral_compression_target: f64,
-        refinement_iterations: usize,
+        options: ConstraintOptions,
+        execution: Execution,
     ) -> Result<Self, String> {
-        Self::try_new_with_observations_and_parallel(
-            stencil,
-            constraints,
-            corr_thres,
-            spectral_compression_target,
-            refinement_iterations,
-            true,
-        )
-    }
-
-    /// Builds the constraint system with serial or parallel matrix assembly and factorization.
-    pub fn try_new_with_observations_and_parallel(
-        stencil: Stencil,
-        constraints: Vec<WindConstraint>,
-        corr_thres: f32,
-        spectral_compression_target: f64,
-        refinement_iterations: usize,
-        parallel: bool,
-    ) -> Result<Self, String> {
-        Self::build(
-            stencil,
-            constraints,
-            corr_thres,
-            spectral_compression_target,
-            refinement_iterations,
-            None,
-            parallel.into(),
-        )
+        Self::build(stencil, constraints, options, None, execution)
     }
 
     /// `use_fft` overrides the choice between transforming the grid-aligned
     /// constraints with an FFT and summing them directly.
     fn build(
         stencil: Stencil,
-        constraints: Vec<WindConstraint>,
-        corr_thres: f32,
-        spectral_compression_target: f64,
-        refinement_iterations: usize,
+        constraints: Vec<Constraint>,
+        options: ConstraintOptions,
         use_fft: Option<bool>,
         execution: Execution,
     ) -> Result<Self, String> {
+        let ConstraintOptions {
+            correlation_threshold,
+            spectral_compression_target,
+            refinement_iterations,
+        } = options;
         if constraints.is_empty() {
             return Err("at least one wind constraint is required".to_string());
         }
-        if !corr_thres.is_finite() || corr_thres < 0.0 {
+        if !correlation_threshold.is_finite() || correlation_threshold < 0.0 {
             return Err("corr_thres must be finite and non-negative".to_string());
         }
         if !(0.0..1.0).contains(&spectral_compression_target) {
             return Err("spectral_compression_target must be in [0, 1)".to_string());
         }
-        let p = &stencil.p;
-        let observations = observations(p, &constraints)?;
+        let observations = observations(stencil.config(), &constraints)?;
         let (spectrum, spectral_compression) =
-            retained_spectrum(&stencil, spectral_compression_target)?;
+            build_retained_spectrum(&stencil, spectral_compression_target)?;
 
         let aligned = observations.iter().filter(|o| o.aligned.is_some()).count();
         let n_ext = spectrum.shape.iter().product::<usize>() as f64;
@@ -218,15 +170,15 @@ impl ConstrainedStencil {
             .map(|o| o.aligned.is_none() || !use_fft)
             .collect();
         let phase = |(o, &direct): (&Observation, &bool)| {
-            direct.then(|| Phases::new(&spectrum, o.grid_position))
+            direct.then(|| ObservationPhases::new(&spectrum, o.grid_position))
         };
-        let phases: Vec<Option<Phases>> = match execution {
+        let phases: Vec<Option<ObservationPhases>> = match execution {
             Execution::Serial => observations.iter().zip(&is_direct).map(phase).collect(),
             Execution::Parallel => observations.par_iter().zip(&is_direct).map(phase).collect(),
         };
         let (system, sparsity) = {
             let evaluator = PairEvaluator::new(&spectrum, &observations);
-            Factorization::new(&evaluator, corr_thres, execution)?
+            Factorization::new(&evaluator, correlation_threshold, execution)?
         };
         let indices = |wanted: bool| -> Vec<usize> {
             (0..observations.len())
@@ -279,12 +231,12 @@ impl ConstrainedStencil {
 
     /// The correction spectrum `C^f(k) sum_i exp(-2 pi i k.x_c,i) n_i s_i` on
     /// the retained support, with shape `(nx, ny, nz, 3)`.
-    fn correction(&self, weights: &[f64], parallel: bool) -> Array4<Complex32> {
+    fn correction(&self, weights: &[f64], execution: Execution) -> Array4<Complex32> {
         let (nx, ny, nz) = self.spectrum.dim();
         let mut g = Array4::<Complex32>::zeros((nx, ny, nz, 3));
 
         if !self.direct.is_empty() {
-            let terms: Vec<(&Phases, [f64; 3])> = self
+            let terms: Vec<(&ObservationPhases, [f64; 3])> = self
                 .direct
                 .iter()
                 .map(|&j| {
@@ -312,7 +264,7 @@ impl ConstrainedStencil {
                     }
                 }
             };
-            match Execution::from(parallel) {
+            match execution {
                 Execution::Serial => g.outer_iter_mut().enumerate().for_each(fill),
                 Execution::Parallel => g
                     .outer_iter_mut()
@@ -335,7 +287,7 @@ impl ConstrainedStencil {
                 let o = &self.observations[j];
                 grid[o.aligned.unwrap()] += (o.direction[c] * weights[j]) as f32;
             }
-            let transformed = Execution::from(parallel).rfft3d(&mut grid);
+            let transformed = execution.rfft3d(&mut grid);
             for ((ix, iy, iz), value) in g.slice_mut(s![.., .., .., c]).indexed_iter_mut() {
                 *value += transformed[[
                     self.spectrum.x[ix].index,
@@ -363,7 +315,7 @@ impl ConstrainedStencil {
                 }
             }
         };
-        match Execution::from(parallel) {
+        match execution {
             Execution::Serial => g.outer_iter_mut().enumerate().for_each(apply),
             Execution::Parallel => g
                 .outer_iter_mut()
@@ -377,12 +329,12 @@ impl ConstrainedStencil {
     /// `n_i^T u_corr(x_c,i)` of the correction spectrum: the exact response that
     /// the matrix `A` approximates. Grid-aligned constraints read the inverse
     /// transform, the others sum the retained spectrum.
-    fn observe(&self, correction: &Array4<Complex32>, parallel: bool) -> Vec<f64> {
+    fn observe(&self, correction: &Array4<Complex32>, execution: Execution) -> Vec<f64> {
         let mut observed = vec![0.0; self.observations.len()];
         if !self.fft.is_empty() {
             let fields: [Array3<f32>; 3] = std::array::from_fn(|c| {
                 let mut spectrum = self.spectrum.embed(&correction.index_axis(Axis(3), c));
-                Execution::from(parallel).irfft3d(&mut spectrum)
+                execution.irfft3d(&mut spectrum)
             });
             for &j in &self.fft {
                 let o = &self.observations[j];
@@ -415,7 +367,7 @@ impl ConstrainedStencil {
             }
             (j, total.re / n_ext)
         };
-        let direct: Vec<(usize, f64)> = match Execution::from(parallel) {
+        let direct: Vec<(usize, f64)> = match execution {
             Execution::Serial => self.direct.iter().map(observe_direct).collect(),
             Execution::Parallel => self.direct.par_iter().map(observe_direct).collect(),
         };
@@ -433,11 +385,11 @@ impl ConstrainedStencil {
     fn solve(
         &self,
         residual: &[f64],
-        parallel: bool,
+        execution: Execution,
         report: bool,
     ) -> (Array4<Complex32>, Option<Vec<f64>>) {
-        let mut weights = self.system.solve(residual, parallel.into());
-        let mut correction = self.correction(&weights, parallel);
+        let mut weights = self.system.solve(residual, execution);
+        let mut correction = self.correction(&weights, execution);
         let steps = if self.observations.iter().any(|o| o.aligned.is_none()) {
             self.refinement_iterations
         } else {
@@ -450,7 +402,7 @@ impl ConstrainedStencil {
             if step == steps && !report {
                 break;
             }
-            let observed = self.observe(&correction, parallel);
+            let observed = self.observe(&correction, execution);
             let error: Vec<f64> = residual.iter().zip(&observed).map(|(r, o)| r - o).collect();
             let norm = error.iter().fold(0.0_f64, |m, e| m.max(e.abs()));
             if let Some((c, e, n)) = previous.take() {
@@ -464,9 +416,9 @@ impl ConstrainedStencil {
                 errors = Some(error);
                 break;
             }
-            let delta = self.system.solve(&error, parallel.into());
+            let delta = self.system.solve(&error, execution);
             weights = weights.iter().zip(&delta).map(|(w, d)| w + d).collect();
-            let next = self.correction(&weights, parallel);
+            let next = self.correction(&weights, execution);
             previous = Some((std::mem::replace(&mut correction, next), error, norm));
         }
         (correction, errors)
@@ -476,23 +428,23 @@ impl ConstrainedStencil {
         &self,
         ae: f32,
         seed: u64,
-        parallel: bool,
+        execution: Execution,
         report: bool,
-    ) -> ((Array3<f32>, Array3<f32>, Array3<f32>), Option<Vec<f64>>) {
+    ) -> (VelocityComponents<f32>, Option<Vec<f64>>) {
+        let [nx, ny, nz] = self.stencil.config().grid_shape;
         let inverse = |spectrum: &mut Array3<Complex32>| {
-            let q = &self.stencil.p;
-            let field = Execution::from(parallel).irfft3d(spectrum);
-            field.slice(s![..q.Nx, ..q.Ny, ..q.Nz]).to_owned()
+            let field = execution.irfft3d(spectrum);
+            field.slice(s![..nx, ..ny, ..nz]).to_owned()
         };
 
-        let (u_f, v_f, w_f) = self.stencil.partial_turbulate(ae, seed, parallel);
+        let (u_f, v_f, w_f) = self.stencil.generate_velocity_spectra(ae, seed, execution);
         let mut spectra = [u_f, v_f, w_f];
         let has_aligned = self.observations.iter().any(|o| o.aligned.is_some());
         let fields: Option<[Array3<f32>; 3]> =
             has_aligned.then(|| std::array::from_fn(|c| inverse(&mut spectra[c])));
 
-        let residual = self.residual(fields.as_ref(), &spectra, parallel.into());
-        let (correction, errors) = self.solve(&residual, parallel, report);
+        let residual = self.residual(fields.as_ref(), &spectra, execution);
+        let (correction, errors) = self.solve(&residual, execution, report);
 
         let [u, v, w]: [Array3<f32>; 3] = std::array::from_fn(|c| {
             let mut spectrum = self.spectrum.embed(&correction.index_axis(Axis(3), c));
@@ -507,89 +459,101 @@ impl ConstrainedStencil {
         ((u, v, w), errors)
     }
 
-    pub fn turbulate(
+    /// Generates the constrained velocity components on the box grid.
+    pub fn generate_turbulence(
         &self,
         ae: f32,
         seed: u64,
-        parallel: bool,
-    ) -> (Array3<f32>, Array3<f32>, Array3<f32>) {
-        self.generate(ae, seed, parallel, false).0
+        execution: Execution,
+    ) -> VelocityComponents<f32> {
+        self.generate(ae, seed, execution, false).0
     }
 
     /// The remaining error `d_i - n_i^T u(x_c,i)` of every constraint (with unit
-    /// directions) in the field that `turbulate` returns for the same inputs,
-    /// evaluated on the extended field before cropping.
-    pub fn constraint_errors(&self, ae: f32, seed: u64, parallel: bool) -> Vec<f64> {
-        self.generate(ae, seed, parallel, true).1.unwrap()
+    /// directions) in the field that `generate_turbulence` returns for the same
+    /// inputs, evaluated on the extended field before cropping.
+    pub fn constraint_errors(&self, ae: f32, seed: u64, execution: Execution) -> Vec<f64> {
+        self.generate(ae, seed, execution, true).1.unwrap()
     }
-}
-
-/// The six unique covariance kernels `D D^T` normalized to a unit `UU`
-/// variance, restricted to the support selected by the compression target.
-fn retained_spectrum(
-    stencil: &Stencil,
-    compression_target: f64,
-) -> Result<(RetainedSpectrum, f64), String> {
-    let pairs = [(0, 0), (0, 1), (0, 2), (1, 1), (1, 2), (2, 2)];
-    let mut spectra: [Array3<f32>; 6] = pairs.map(|(a, b)| stencil.spectral_covariance_grid(a, b));
-    // Generated fields have no mean mode, which the sinc-corrected tensor would
-    // otherwise give a variance.
-    for spectrum in &mut spectra {
-        spectrum[[0, 0, 0]] = 0.0;
-    }
-
-    // Variance of the unconstrained U field: sum of the half spectrum, counting
-    // the conjugate half.
-    let (nx, ny, nzh) = spectra[0].dim();
-    let nz = 2 * (nzh - 1);
-    let scale: f64 = spectra[0]
-        .indexed_iter()
-        .map(|((_, _, iz), &v)| v as f64 * if iz == 0 || 2 * iz == nz { 1.0 } else { 2.0 })
-        .sum::<f64>()
-        / (nx * ny * nz) as f64;
-    if !(scale.is_finite() && scale > 0.0) {
-        return Err("the spectral covariance has no variance".to_string());
-    }
-    for spectrum in &mut spectra {
-        spectrum.mapv_inplace(|v| v / scale as f32);
-    }
-
-    let maxima: Vec<SliceMaxima> = spectra
-        .iter()
-        .filter(|spectrum| spectrum.iter().any(|&v| v != 0.0))
-        .map(SliceMaxima::of_spectrum)
-        .collect();
-    let threshold = threshold_for_compression(&maxima, compression_target)?;
-    let indices = combined_window(&maxima, threshold);
-    let compression = indices.total_compression_ratio();
-    Ok((RetainedSpectrum::new(&spectra, &indices), compression))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::utilities::irfft3d;
+    use crate::constraint_system::fourier_observation_grid;
+    use crate::fft::irfft3d;
+    use crate::stencil::StencilConfig;
 
     fn stencil(aperiodic: bool) -> Stencil {
-        Stencil::from_params(
-            1.0, 1.0, 8.0, 6.0, 6.0, 8, 6, 6, aperiodic, aperiodic, aperiodic, 0.0, false,
+        Stencil::try_new(
+            StencilConfig {
+                length_scale: 1.0,
+                gamma: 1.0,
+                box_lengths: [8.0, 6.0, 6.0],
+                grid_shape: [8, 6, 6],
+                aperiodic_axes: [aperiodic; 3],
+            },
+            0.0,
+            Execution::Serial,
         )
+        .unwrap()
     }
 
     /// A length scale of several grid spacings concentrates the spectrum on the
     /// low modes, so that compression has something to discard.
     fn smooth_stencil(aperiodic: bool) -> Stencil {
-        Stencil::from_params(
-            6.0, 1.0, 16.0, 12.0, 12.0, 16, 12, 12, aperiodic, aperiodic, aperiodic, 0.0, false,
+        Stencil::try_new(
+            StencilConfig {
+                length_scale: 6.0,
+                gamma: 1.0,
+                box_lengths: [16.0, 12.0, 12.0],
+                grid_shape: [16, 12, 12],
+                aperiodic_axes: [aperiodic; 3],
+            },
+            0.0,
+            Execution::Serial,
+        )
+        .unwrap()
+    }
+
+    fn constraint(position: [f32; 3], direction: [f32; 3], value: f32) -> Constraint {
+        Constraint::new(position, direction, value).unwrap()
+    }
+
+    fn options(
+        correlation_threshold: f32,
+        spectral_compression_target: f64,
+        refinement_iterations: usize,
+    ) -> ConstraintOptions {
+        ConstraintOptions {
+            correlation_threshold,
+            spectral_compression_target,
+            refinement_iterations,
+        }
+    }
+
+    /// Builds with parallel assembly and factorization.
+    fn constrain(
+        stencil: Stencil,
+        constraints: Vec<Constraint>,
+        correlation_threshold: f32,
+        spectral_compression_target: f64,
+        refinement_iterations: usize,
+    ) -> Result<ConstrainedStencil, String> {
+        ConstrainedStencil::try_new(
+            stencil,
+            constraints,
+            options(
+                correlation_threshold,
+                spectral_compression_target,
+                refinement_iterations,
+            ),
+            Execution::Parallel,
         )
     }
 
-    fn constraint(position: [f32; 3], direction: [f32; 3], value: f32) -> WindConstraint {
-        WindConstraint::new(position, direction, value).unwrap()
-    }
-
     /// On-grid and off-grid constraints with U, V, W and tilted LOS directions.
-    fn mixed_constraints() -> Vec<WindConstraint> {
+    fn mixed_constraints() -> Vec<Constraint> {
         vec![
             constraint([1.0, 2.0, 1.0], [1.0, 0.0, 0.0], 1.5),
             constraint([3.0, 2.0, 2.0], [0.0, 1.0, 0.0], -0.7),
@@ -603,11 +567,13 @@ mod tests {
     /// Fourier observation of the corrected extended spectrum at each
     /// constraint minus its target.
     fn observation_errors(cs: &ConstrainedStencil, ae: f32, seed: u64) -> Vec<f64> {
-        let (u, v, w) = cs.stencil.partial_turbulate(ae, seed, false);
+        let (u, v, w) = cs
+            .stencil
+            .generate_velocity_spectra(ae, seed, Execution::Serial);
         let mut spectra = [u, v, w];
         let fields: [Array3<f32>; 3] = std::array::from_fn(|c| irfft3d(&mut spectra[c]));
         let residual = cs.residual(Some(&fields), &spectra, Execution::Serial);
-        let (correction, _) = cs.solve(&residual, false, false);
+        let (correction, _) = cs.solve(&residual, Execution::Serial, false);
         let corrected: [Array3<Complex32>; 3] = std::array::from_fn(|c| {
             &spectra[c] + &cs.spectrum.embed(&correction.index_axis(Axis(3), c))
         });
@@ -624,33 +590,23 @@ mod tests {
     }
 
     #[test]
-    fn wind_constraint_normalizes_direction_and_rejects_zero() {
-        let c = WindConstraint::new([0.0; 3], [0.0, 3.0, 4.0], 10.0).unwrap();
+    fn constraint_normalizes_direction_and_rejects_zero() {
+        let c = Constraint::new([0.0; 3], [0.0, 3.0, 4.0], 10.0).unwrap();
         assert!((c.direction[1] - 0.6).abs() < 1e-6 && (c.direction[2] - 0.8).abs() < 1e-6);
         assert!((c.value - 2.0).abs() < 1e-6);
-        assert!(WindConstraint::new([0.0; 3], [0.0; 3], 1.0).is_err());
-        assert!(WindConstraint::new([f32::NAN, 0.0, 0.0], [1.0, 0.0, 0.0], 1.0).is_err());
+        assert!(Constraint::new([0.0; 3], [0.0; 3], 1.0).is_err());
+        assert!(Constraint::new([f32::NAN, 0.0, 0.0], [1.0, 0.0, 0.0], 1.0).is_err());
     }
 
     #[test]
     fn component_and_los_constructors_build_unit_directions() {
         let at = [1.0, 2.0, 3.0];
-        assert_eq!(
-            WindConstraint::u(at, 4.0).unwrap().direction,
-            [1.0, 0.0, 0.0]
-        );
-        assert_eq!(
-            WindConstraint::v(at, 4.0).unwrap().direction,
-            [0.0, 1.0, 0.0]
-        );
-        assert_eq!(
-            WindConstraint::w(at, 4.0).unwrap().direction,
-            [0.0, 0.0, 1.0]
-        );
+        assert_eq!(Constraint::u(at, 4.0).unwrap().direction, [1.0, 0.0, 0.0]);
+        assert_eq!(Constraint::v(at, 4.0).unwrap().direction, [0.0, 1.0, 0.0]);
+        assert_eq!(Constraint::w(at, 4.0).unwrap().direction, [0.0, 0.0, 1.0]);
 
         // Azimuth runs from +x toward +y and elevation up from horizontal.
-        let los =
-            WindConstraint::los_az_el(at, 90f32.to_radians(), 30f32.to_radians(), 5.0).unwrap();
+        let los = Constraint::los_az_el(at, 90f32.to_radians(), 30f32.to_radians(), 5.0).unwrap();
         let expected = [0.0, 0.866_025_4, 0.5];
         assert!(los
             .direction
@@ -658,41 +614,37 @@ mod tests {
             .zip(expected)
             .all(|(a, b)| (a - b).abs() < 1e-6));
         assert_eq!(los.value, 5.0);
-        assert!(WindConstraint::los_az_el(at, f32::NAN, 0.0, 1.0).is_err());
-        assert!(WindConstraint::u(at, f32::INFINITY).is_err());
+        assert!(Constraint::los_az_el(at, f32::NAN, 0.0, 1.0).is_err());
+        assert!(Constraint::u(at, f32::INFINITY).is_err());
     }
 
     #[test]
     fn odd_periodic_nz_is_rejected_not_a_panic() {
+        let config = |box_lengths: [f32; 3], nz, aperiodic_z| StencilConfig {
+            length_scale: 1.0,
+            gamma: 1.0,
+            box_lengths,
+            grid_shape: [8, 6, nz],
+            aperiodic_axes: [false, false, aperiodic_z],
+        };
         let params = |aperiodic_z, nz| {
-            Stencil::try_from_params(
-                1.0,
-                1.0,
-                8.0,
-                6.0,
-                7.0,
-                8,
-                6,
-                nz,
-                false,
-                false,
-                aperiodic_z,
+            Stencil::try_new(
+                config([8.0, 6.0, 7.0], nz, aperiodic_z),
                 0.0,
-                false,
+                Execution::Serial,
             )
         };
         assert!(params(false, 7).err().unwrap().contains("Nz must be even"));
         assert!(params(true, 7).is_ok());
         assert!(params(false, 0).is_err());
-        let invalid_length = Stencil::try_from_params(
-            1.0, 1.0, -8.0, 6.0, 6.0, 8, 6, 6, false, false, false, 0.0, false,
-        );
+        let invalid_length =
+            Stencil::try_new(config([-8.0, 6.0, 6.0], 6, false), 0.0, Execution::Serial);
         assert!(invalid_length.is_err());
     }
 
     #[test]
     fn constraints_outside_grid_domain_are_rejected() {
-        let error = ConstrainedStencil::try_new_with_observations(
+        let error = constrain(
             stencil(false),
             vec![constraint([8.0, 0.0, 0.0], [1.0, 0.0, 0.0], 0.0)],
             0.0,
@@ -710,7 +662,7 @@ mod tests {
         // periodic and aperiodic axes, and the gap up to the period is excluded.
         for aperiodic in [false, true] {
             let build = |x| {
-                ConstrainedStencil::try_new_with_observations(
+                constrain(
                     stencil(aperiodic),
                     vec![constraint([x, 0.0, 0.0], [1.0, 0.0, 0.0], 1.0)],
                     0.0,
@@ -725,7 +677,7 @@ mod tests {
     }
 
     fn embedded_correction(cs: &ConstrainedStencil, weights: &[f64]) -> [Array3<Complex32>; 3] {
-        let correction = cs.correction(weights, false);
+        let correction = cs.correction(weights, Execution::Serial);
         std::array::from_fn(|c| cs.spectrum.embed(&correction.index_axis(Axis(3), c)))
     }
 
@@ -737,9 +689,7 @@ mod tests {
                     ConstrainedStencil::build(
                         stencil(false),
                         mixed_constraints(),
-                        threshold,
-                        0.0,
-                        3,
+                        options(threshold, 0.0, 3),
                         Some(use_fft),
                         execution,
                     )
@@ -750,8 +700,10 @@ mod tests {
                 if threshold > 0.0 {
                     assert!(serial.sparsity > 0.0);
                 }
-                let (serial_fields, serial_errors) = serial.generate(0.5, 3, false, true);
-                let (parallel_fields, parallel_errors) = parallel.generate(0.5, 3, true, true);
+                let (serial_fields, serial_errors) =
+                    serial.generate(0.5, 3, Execution::Serial, true);
+                let (parallel_fields, parallel_errors) =
+                    parallel.generate(0.5, 3, Execution::Parallel, true);
                 for (a, b) in [
                     (&serial_fields.0, &parallel_fields.0),
                     (&serial_fields.1, &parallel_fields.1),
@@ -776,9 +728,7 @@ mod tests {
             let cs = ConstrainedStencil::build(
                 stencil(aperiodic),
                 mixed_constraints(),
-                0.0,
-                target,
-                0,
+                options(0.0, target, 0),
                 None,
                 Execution::Serial,
             )
@@ -820,15 +770,16 @@ mod tests {
             let cs = ConstrainedStencil::build(
                 stencil(true),
                 mixed_constraints(),
-                0.0,
-                0.4,
-                0,
+                options(0.0, 0.4, 0),
                 Some(use_fft),
                 Execution::Serial,
             )
             .unwrap();
             assert_eq!(cs.fft.is_empty(), !use_fft);
-            let observed = cs.observe(&cs.correction(&weights, false), use_fft);
+            let observed = cs.observe(
+                &cs.correction(&weights, Execution::Serial),
+                Execution::from(use_fft),
+            );
             let spectra = embedded_correction(&cs, &weights);
             for (o, value) in cs.observations.iter().zip(observed) {
                 let exact = fourier_observation_grid(
@@ -845,7 +796,7 @@ mod tests {
     fn refinement_recovers_exact_constraints_off_grid() {
         for (aperiodic, target) in [(false, 0.0), (true, 0.0), (true, 0.5)] {
             let worst = |iterations| {
-                let cs = ConstrainedStencil::try_new_with_observations(
+                let cs = constrain(
                     stencil(aperiodic),
                     mixed_constraints(),
                     0.0,
@@ -858,7 +809,7 @@ mod tests {
                     .fold(0.0, |m: f64, &(ae, seed)| {
                         let errors = observation_errors(&cs, ae, seed);
                         // The reported errors agree with the independent evaluation.
-                        let reported = cs.constraint_errors(ae, seed, false);
+                        let reported = cs.constraint_errors(ae, seed, Execution::Serial);
                         for (a, b) in errors.iter().zip(&reported) {
                             assert!((a + b).abs() < 1e-4, "{} vs {}", a, b);
                         }
@@ -888,9 +839,7 @@ mod tests {
             ConstrainedStencil::build(
                 stencil(true),
                 constraints.clone(),
-                0.0,
-                0.3,
-                0,
+                options(0.0, 0.3, 0),
                 Some(use_fft),
                 Execution::Serial,
             )
@@ -900,15 +849,15 @@ mod tests {
         assert_eq!((direct.fft.len(), fft.fft.len()), (0, 3));
         let weights = [0.7, -1.2, 0.4];
         let (a, b) = (
-            direct.correction(&weights, false),
-            fft.correction(&weights, true),
+            direct.correction(&weights, Execution::Serial),
+            fft.correction(&weights, Execution::Parallel),
         );
         let scale = a.iter().map(|v| v.norm()).fold(0.0, f32::max);
         let worst = (&a - &b).iter().map(|v| v.norm()).fold(0.0, f32::max);
         assert!(worst < 1e-5 * scale, "{} vs {}", worst, scale);
 
-        let (u_direct, ..) = direct.turbulate(0.5, 3, false);
-        let (u_fft, ..) = fft.turbulate(0.5, 3, true);
+        let (u_direct, ..) = direct.generate_turbulence(0.5, 3, Execution::Serial);
+        let (u_fft, ..) = fft.generate_turbulence(0.5, 3, Execution::Parallel);
         assert!(u_direct
             .iter()
             .zip(&u_fft)
@@ -941,9 +890,9 @@ mod tests {
             .collect::<Vec<_>>();
 
         let field = |constraints| {
-            ConstrainedStencil::try_new_with_observations(stencil(false), constraints, 0.0, 0.0, 0)
+            constrain(stencil(false), constraints, 0.0, 0.0, 0)
                 .unwrap()
-                .turbulate(0.5, 11, false)
+                .generate_turbulence(0.5, 11, Execution::Serial)
         };
         let (a, b) = (field(components), field(los));
         assert!(a.0.iter().zip(&b.0).all(|(x, y)| (x - y).abs() < 1e-3));
@@ -955,15 +904,15 @@ mod tests {
     #[test]
     fn scaled_directions_give_the_same_field() {
         let unit = constraint([2.0, 2.0, 2.0], [1.0, 0.0, 0.0], 1.0);
-        let scaled = WindConstraint {
+        let scaled = Constraint {
             direction: [3.0, 0.0, 0.0],
             value: 3.0,
             ..unit.clone()
         };
         let field = |c| {
-            ConstrainedStencil::try_new_with_observations(stencil(false), vec![c], 0.0, 0.0, 0)
+            constrain(stencil(false), vec![c], 0.0, 0.0, 0)
                 .unwrap()
-                .turbulate(0.5, 5, false)
+                .generate_turbulence(0.5, 5, Execution::Serial)
                 .0
         };
         let (a, b) = (field(unit), field(scaled));
@@ -973,28 +922,15 @@ mod tests {
     #[test]
     fn duplicate_constraints_are_reported_as_singular() {
         let c = constraint([2.0, 2.0, 2.0], [1.0, 0.0, 0.0], 1.0);
-        let error = ConstrainedStencil::try_new_with_observations(
-            stencil(false),
-            vec![c.clone(), c],
-            0.0,
-            0.0,
-            0,
-        )
-        .err()
-        .unwrap();
+        let error = constrain(stencil(false), vec![c.clone(), c], 0.0, 0.0, 0)
+            .err()
+            .unwrap();
         assert!(error.contains("singular"), "{}", error);
     }
 
     #[test]
     fn zero_compression_retains_the_full_spectrum() {
-        let cs = ConstrainedStencil::try_new_with_observations(
-            stencil(true),
-            mixed_constraints(),
-            0.0,
-            0.0,
-            0,
-        )
-        .unwrap();
+        let cs = constrain(stencil(true), mixed_constraints(), 0.0, 0.0, 0).unwrap();
         assert_eq!(cs.spectrum.dim(), (15, 11, 7));
         assert_eq!(cs.spectral_compression, 0.0);
     }
@@ -1003,14 +939,7 @@ mod tests {
     fn reported_compression_matches_the_stored_support() {
         let full = 31 * 23 * 13;
         for target in [0.0, 0.5, 0.8] {
-            let cs = ConstrainedStencil::try_new_with_observations(
-                smooth_stencil(true),
-                mixed_constraints(),
-                0.0,
-                target,
-                0,
-            )
-            .unwrap();
+            let cs = constrain(smooth_stencil(true), mixed_constraints(), 0.0, target, 0).unwrap();
             let (nx, ny, nz) = cs.spectrum.dim();
             let stored = 1.0 - (nx * ny * nz) as f64 / full as f64;
             assert!(
@@ -1036,23 +965,16 @@ mod tests {
     fn compressed_system_still_meets_grid_constraints() {
         // The matrix and the correction share the retained support, so the
         // constraints hold exactly at any compression level.
-        let constraints: Vec<WindConstraint> = (0..8)
+        let constraints: Vec<Constraint> = (0..8)
             .map(|i| constraint([2.0 * i as f32, 2.0, 3.0], [1.0, 0.0, 0.0], 0.3 * i as f32))
             .collect();
-        let cs = ConstrainedStencil::try_new_with_observations(
-            smooth_stencil(false),
-            constraints,
-            0.0,
-            0.6,
-            0,
-        )
-        .unwrap();
+        let cs = constrain(smooth_stencil(false), constraints, 0.0, 0.6, 0).unwrap();
         assert!(
             cs.spectral_compression >= 0.6,
             "{}",
             cs.spectral_compression
         );
-        let (u, ..) = cs.turbulate(0.5, 2, false);
+        let (u, ..) = cs.generate_turbulence(0.5, 2, Execution::Serial);
         for i in 0..8 {
             assert!((u[[2 * i, 2, 3]] - 0.3 * i as f32).abs() < 1e-4);
         }
@@ -1060,19 +982,12 @@ mod tests {
 
     #[test]
     fn thresholded_system_is_sparse_and_inexact() {
-        let constraints: Vec<WindConstraint> = (0..8)
+        let constraints: Vec<Constraint> = (0..8)
             .map(|i| constraint([i as f32, 2.0, 3.0], [1.0, 0.0, 0.0], 0.3 * i as f32))
             .collect();
         let fit_error = |threshold| {
-            let cs = ConstrainedStencil::try_new_with_observations(
-                stencil(false),
-                constraints.clone(),
-                threshold,
-                0.0,
-                0,
-            )
-            .unwrap();
-            let (u, ..) = cs.turbulate(0.5, 2, false);
+            let cs = constrain(stencil(false), constraints.clone(), threshold, 0.0, 0).unwrap();
+            let (u, ..) = cs.generate_turbulence(0.5, 2, Execution::Serial);
             let error = (0..8)
                 .map(|i| (u[[i, 2, 3]] - 0.3 * i as f32).abs())
                 .fold(0.0, f32::max);
