@@ -80,3 +80,6 @@ docs/javascripts/vendor/
 # Output of the examples
 examples/output*
 output/
+
+# Local planning notes are kept out of the repository
+/plans/
